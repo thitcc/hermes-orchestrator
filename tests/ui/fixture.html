@@ -1,0 +1,71 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width,initial-scale=1" /><meta
+  charset="utf-8"
+/><style>
+  * {
+    box-sizing: border-box;
+  }
+  body {
+    margin: 0;
+    --ui-bg: #10141c;
+    --ui-bg-elevated: #1a1c1f;
+    --ui-text-primary: #bfbdb6;
+    --ui-text-secondary: #afada7;
+    --ui-text-tertiary: #999;
+    --ui-accent: #8585ff;
+    --ui-stroke-secondary: #3a3c41;
+    background: var(--ui-bg);
+    color: var(--ui-text-primary);
+    font: 14px system-ui;
+  }
+  button,
+  select {
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    border: none;
+    padding: 5px;
+  }
+  main {
+    position: relative;
+    height: 100dvh;
+    display: flex;
+    align-items: end;
+    padding: 12px;
+  }
+  form {
+    padding: 14px;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    width: min(100%, 900px);
+    margin: auto auto 0;
+    border-radius: 18px;
+    background: var(--ui-bg-elevated);
+    overflow: hidden;
+    border: 1px solid var(--ui-stroke-secondary);
+  }
+  footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    margin-top: 42px;
+  }
+  #native {
+    display: flex;
+    gap: 8px;
+  }
+</style>
+<main data-chat-surface>
+  <form data-slot="composer-root">
+    <div id="slot"></div>
+    Message Hermes…
+    <footer>
+      <div id="native" data-slot="portal-composer-model-slot">
+        <button type="button">GPT-6.3-astra</button
+        ><button type="button">High ⌄</button>
+      </div>
+      <button type="button">＋</button>
+    </footer>
+  </form>
+</main>
