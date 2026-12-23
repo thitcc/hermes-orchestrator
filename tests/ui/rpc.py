@@ -13,6 +13,7 @@ from engine.plugin import attach
 methods = {}
 attach(
     SimpleNamespace(
+        register_command=lambda *a, **k: None,
         register_rpc=methods.__setitem__,
         register_tool=lambda *a, **k: None,
         register_hook=lambda *a: None,

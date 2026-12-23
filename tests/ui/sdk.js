@@ -1,4 +1,5 @@
 export const host = {
+  onEvent: () => () => {},
   request: (...args) => window.rpc(...args),
   state: {
     busyBySession: { get: () => ({}) },

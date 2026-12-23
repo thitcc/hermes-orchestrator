@@ -103,5 +103,32 @@ test("real ChatBar", async ({ page }, info) => {
   await page.getByLabel("Executor effort").selectOption("xhigh");
   await expect(btn).toHaveText("Astra High → Neon XHigh");
   await snap("xhigh");
+  const visibility = async (hidden) =>
+    page.evaluate(async (hidden) => {
+      const session_id = "portal-composer-alignment";
+      const rpc = (p) =>
+        window.rpc("plugin.hermes-orchestrator.settings", { session_id, ...p });
+      const { version } = await rpc({});
+      const saved = await rpc({ version, changes: { hidden } });
+      if (saved.hidden !== hidden || !saved.enabled)
+        throw Error("unexpected state");
+      window.orchEvent({
+        type: "plugin.hermes-orchestrator.changed",
+        session_id,
+        payload: { version: saved.version },
+      });
+    }, hidden);
+  await visibility(true);
+  await expect(btn).toHaveCount(0);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(
+    page.locator("[data-slot=portal-composer-model-slot]"),
+  ).toBeVisible();
+  await snap("hidden");
+  await visibility(false);
+  await expect(btn).toHaveText("Astra High → Neon XHigh");
+  await expect(btn).toHaveAttribute("aria-expanded", "false");
+  await btn.click();
+  await expect(page.getByLabel("Executor effort")).toHaveValue("xhigh");
   expect(errors).toEqual([]);
 });

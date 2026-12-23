@@ -16,6 +16,8 @@ target = app / "src/test/orch-qa.tsx"
 loader = """import source from './orchestrator.js?raw'
 import { loadRuntimePlugin } from '@/contrib/runtime-loader'
 import { host } from '@hermes/plugin-sdk'
+import { emitGatewayEvent } from '@/contrib/events'
+window.orchEvent=emitGatewayEvent
 host.request=(...args)=>window.rpc(...args)
 loadRuntimePlugin(source,'hermes-orchestrator',{defaultEnabled:true}).then(id=>document.documentElement.dataset.orch=id||'failed')
 """

@@ -19,6 +19,7 @@ def session(tmp_path, monkeypatch):
                 {name: fn}
             ),
             register_hook=lambda name, fn: hooks.update({name: fn}),
+            register_command=lambda *a, **k: None,
             register_rpc=lambda name, fn: handlers.update({name: fn}),
         )
     )
