@@ -138,6 +138,19 @@ def test_plugin_rpc(tmp_path, monkeypatch):
                                 )
                             )
                             assert result.get("code") == "cli_missing", result
+                            for flag in (True, False, "yes", 1, None):
+                                result = json.loads(
+                                    registry.dispatch(
+                                        "orch_execute",
+                                        {"goal": "review", "read_only": flag},
+                                        parent_agent=parent,
+                                        scope=mgr.scope_key,
+                                    )
+                                )
+                                if type(flag) is bool:
+                                    assert result.get("code") == "cli_missing", result
+                                else:
+                                    assert "error" in result and "code" not in result
                 finally:
                     clear_session_vars(toks)
         finally:

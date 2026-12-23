@@ -2,7 +2,7 @@
 
 Choose who plans the work and who executes it in each Hermes Desktop chat. The orchestrator stays in Hermes, delegates a complete task, then checks the result. For example, use a local Qwen 4 model to lead and Gemini 4 Neon to implement a change.
 
-**Experimental · 0.1.2** — Independent plugin. Tested against Hermes Agent 1.0.8 with a Linux backend. Not an official catalog entry.
+**Experimental · 0.1.3** — Independent plugin. Tested against Hermes Agent 1.0.8 with a Linux backend. Not an official catalog entry.
 
 ## Install from Git
 
@@ -41,7 +41,9 @@ After installation, look for the icon next to the model selector. Click it to op
 2. Pick the orchestrator, executor and reasoning effort separately. Changing the orchestrator requests a model change for this session. If Hermes asks for confirmation, confirm it there first. Disabling orchestration does not restore the previous chat model.
 3. Optionally turn on **Float control** to drag the same button away from the composer. Only the floating button can show names and effort. Use **Reset position** to bring it back.
 
-Try: “Delegate a review of the current diff to the executor. Do not edit files. Check each finding against the source before reporting it.” Inspect `orch_execute` to confirm delegation. Simple questions can be answered directly.
+For Neon reviews, provide relative paths when possible. The leader should call `orch_execute` with `read_only: true`. This requests CLI restrictions for this task only, not OS-level isolation. A denied action fails the task even when the CLI exits successfully.
+
+Try: “Delegate a review of `engine/plugin.py` to the executor. Do not edit files. Check each finding against the source before reporting it.” Inspect `orch_execute` to confirm delegation. Simple questions can be answered directly.
 
 ![Orchestrator settings in a test chat with separate model and effort fields](docs/settings.png)
 
