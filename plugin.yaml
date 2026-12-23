@@ -1,5 +1,5 @@
 name: hermes-orchestrator
-version: 0.1.2
+version: 0.1.3
 description: Per-conversation orchestration for Hermes Desktop
 provides_tools: [orch_status, orch_execute]
 provides_hooks: [pre_llm_call, pre_tool_call]

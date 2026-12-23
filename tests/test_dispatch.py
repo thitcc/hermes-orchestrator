@@ -85,8 +85,15 @@ def test_policy(session, monkeypatch):
     monkeypatch.setenv("TERMINAL_ENV", "local")
     result = call(goal="one whole task")
     assert result["ok"] and seen == [
-        {"goal": "one whole task", "workdir": str(tmp), "effort": "high"}
+        {
+            "goal": "one whole task",
+            "workdir": str(tmp),
+            "effort": "high",
+            "read_only": False,
+        }
     ]
+    assert call(goal="review", read_only=True)["ok"] and seen[-1]["read_only"] is True
+    assert "error" in call(goal="review", read_only=1) and len(seen) == 2
     clear_session_vars([])
     monkeypatch.setenv("HERMES_SESSION_CHAT_ID", "a")
     assert "error" in call(goal="test")
@@ -128,6 +135,7 @@ def test_worker(session, monkeypatch):
         lambda *a, **kw: {"status": "completed", "summary": "verified fixture"},
     )
     change(enabled=True, executor="opus", effort="medium")
+    assert "error" in call(goal="review", read_only=True) and not seen
     result = call(goal="test")
     assert result["ok"] and result["output"] == "verified fixture", result
     assert (

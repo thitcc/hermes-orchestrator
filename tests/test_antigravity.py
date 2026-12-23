@@ -50,12 +50,36 @@ class ExecutorTest(unittest.TestCase):
                 "a\0",
             ),
             "timeout": (0, -1, True, 1.2, 3601, None),
+            "read_only": (0, 1, None, "true"),
         }.items():
             for value in cases:
                 with self.subTest(field=field, value=str(value)[:25]):
                     self.assertEqual(
                         self.call(**{field: value})["code"], "invalid_" + field
                     )
+
+    def test_read_only_uses_native_tools_and_scoped_denies(self):
+        self.fixture()
+        self.assertTrue(self.call(read_only=True)["ok"])
+        args = self.calls()[-1][0]
+        self.assertIn("view_file", args[1])
+        self.assertIn("Revise os arquivos.", args[1])
+        self.assertEqual(args.count("--settings"), 1)
+        self.assertIn("--sandbox", args)
+        self.assertIn("--no-server", args)
+        settings = json.loads(args[args.index("--settings") + 1])
+        self.assertEqual(settings.pop("agentMode"), "")
+        self.assertEqual(set(settings), {"permissions"})
+        self.assertEqual(set(settings["permissions"]), {"deny"})
+        self.assertEqual(
+            set(settings["permissions"]["deny"]),
+            {"command(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"},
+        )
+        self.assertTrue(self.call()["ok"])
+        normal = self.calls()[-1][0]
+        self.assertEqual(
+            json.loads(normal[normal.index("--settings") + 1]), {"agentMode": ""}
+        )
 
     def test_no_model_override(self):
         with self.assertRaises(TypeError):
@@ -104,10 +128,22 @@ if scenario == 'timeout': time.sleep(12)
 if scenario == 'noise': print('x' * 3000000, file=sys.stderr)
 if scenario == 'overflow': print('x' * 3000000)
 if scenario == 'error': result['status'] = 'ERROR'
+if scenario.startswith('denied'):
+    result['denied_actions'] = [{'action': 'command(secret-command)', 'display_name': 'Bash'}]
+    result['response'] = 'private partial output' if scenario == 'denied_partial' else ''
+    if scenario == 'denied_unknown':
+        result['denied_actions'] = [{'action': 'secret-command', 'display_name': 'private-tool'}]
+    if scenario == 'denied_route': result['model'] = 'wrong'
+if scenario == 'empty': result['response'] = ''
+if scenario == 'no_denials': result['denied_actions'] = []
+if scenario == 'bad_denials': result['denied_actions'] = 'not a list'
 if scenario == 'malformed': print('not-json')
 if scenario == 'notice': print('permission denied: segredo', file=sys.stderr)
 if scenario != 'duplicate': print(json.dumps(dict(event='init', init=init)), flush=True)
 if scenario == 'slow_fallback': time.sleep(12)
+if scenario == 'timeout_work':
+    print(json.dumps(dict(event='step_update',step_update={'tool_name':'private','state':'ACTIVE'})),flush=True)
+    time.sleep(12)
 print(json.dumps(dict(event='step_update', step_update={'tool_info': 'privado'})))
 print(json.dumps(dict(event='result', result=result)))
 sys.exit(int(scenario == 'nonzero'))
@@ -198,9 +234,28 @@ sys.exit(int(scenario == 'nonzero'))
                 self.assertEqual(result["code"], "route_mismatch")
                 self.assertEqual(result["output"], "")
 
+    def test_permission_denials_are_not_success_or_malformed_json(self):
+        for scenario in ("denied", "denied_partial", "denied_unknown"):
+            with self.subTest(scenario=scenario):
+                self.fixture(scenario)
+                result = self.call()
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["code"], "permission_denied")
+                self.assertEqual(result["output"], "")
+                self.assertNotIn("secret-command", str(result))
+                self.assertNotIn("private", str(result))
+                if scenario != "denied_unknown":
+                    self.assertIn("Bash", result["error"])
+        self.assertEqual(sum(args[0] == "-p" for args, *_ in self.calls()), 3)
+        self.fixture("no_denials")
+        self.assertTrue(self.call()["ok"])
+
     def test_cli_failures_and_resource_limits(self):
         for scenario, code in [
             ("malformed", "invalid_output"),
+            ("bad_denials", "invalid_output"),
+            ("empty", "invalid_output"),
+            ("denied_route", "route_mismatch"),
             ("nonzero", "cli_error"),
             ("error", "task_failed"),
             ("overflow", "output_limit"),
@@ -215,6 +270,28 @@ sys.exit(int(scenario == 'nonzero'))
                 self.assertFalse(result["ok"])
                 self.assertEqual(result["code"], code)
                 self.assertEqual(result["output"], "")
+
+    def test_timeout_reports_only_safe_progress(self):
+        for scenario, stage, steps in [
+            ("timeout", "init", 0),
+            ("timeout_work", "execution", 1),
+        ]:
+            with self.subTest(stage=stage):
+                self.fixture(scenario)
+                r = self.call(timeout=1)
+                self.assertEqual(r["code"], "timeout")
+                self.assertEqual(r["stage"], stage)
+                self.assertEqual(r["step_updates"], steps)
+                self.assertIn("1s", r["error"])
+                self.assertNotIn("private", str(r))
+        from engine import antigravity
+
+        with patch.object(antigravity, "_run", side_effect=TimeoutError):
+            self.assertEqual(self.call()["stage"], "login")
+        with patch.object(
+            antigravity, "_run", side_effect=[(0, "", False), TimeoutError]
+        ):
+            self.assertEqual(self.call()["stage"], "catalog")
 
     def test_diagnostics_not_passed_to_caller(self):
         self.fixture("notice")

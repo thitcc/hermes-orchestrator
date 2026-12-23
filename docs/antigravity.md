@@ -1,6 +1,6 @@
 # Antigravity: executor Neon
 
-`engine.antigravity.execute(*, goal: str, workdir: str, effort: str, timeout: int = 300) -> dict`
+`engine.antigravity.execute(*, goal: str, workdir: str, effort: str, timeout: int = 300, read_only: bool = False) -> dict`
 
 O plugin entrega **uma tarefa completa** ao agente oficial, que decide como usar as próprias ferramentas. Não registra um provedor de chat, não simula uma API de mensagens e não reaproveita tokens. Os termos permitem a CLI sem modificações como subagente, não como proxy de inferência nem para compartilhar contas.[1][2]
 
@@ -9,9 +9,14 @@ O plugin entrega **uma tarefa completa** ao agente oficial, que decide como usar
 - `goal`: texto não vazio, até 64 KiB UTF-8, sem NUL. Não inclua segredos: o argumento pode aparecer na lista de processos e no histórico da CLI.
 - `workdir`: caminho absoluto e canônico de um projeto existente, acessível, sem links simbólicos, diferente da raiz e da pasta pessoal. **Quem chama deve autorizar esse diretório**; a função não conhece a política do chat.
 - `effort`: exatamente `low`, `medium`, `high` ou `xhigh`. O modelo é fixo; passar `model=` levanta `TypeError` antes da execução.[3]
+- `read_only`: para revisão com Neon, envie `{"goal":"Revise engine/plugin.py sem editar arquivos.","read_only":true}` a `orch_execute`. O líder deve escolher essa opção explicitamente. Ela pede leitura nativa (`view_file`, `list_dir`, `grep_search`, `find_by_name`) e inclui `permissions.deny` em `--settings` apenas nessa execução: `command(*)`, `write_file(*)`, `read_url(*)`, `execute_url(*)` e `mcp(*)`. Não concede permissões e não edita a configuração global. É uma política da CLI, não isolamento do sistema operacional. Os outros executores recusam `read_only=true` em vez de ignorar a restrição. Sem o campo, mantém-se o comportamento normal.
 - `timeout`: inteiro de 1 a 3600 segundos, compartilhado entre as verificações e a execução. Linux/POSIX, Python 3.9+, apenas biblioteca padrão.
 
-Retorna um dicionário JSON. Em sucesso, `ok=True`, `output` contém somente a resposta final, `error=""`, `model` contém o identificador completo confirmado em `init`, `effort` é o nível codificado nele, `diagnostics` indica se a tarefa escreveu em stderr e `warning` recomenda conferência nesse caso. Em falha, `ok=False`, `output=""`, `error` é uma mensagem local e `code` identifica o motivo: `invalid_goal`, `invalid_workdir`, `invalid_effort`, `invalid_timeout`, `cli_missing`, `auth`, `model_unavailable`, `route_mismatch`, `invalid_output`, `cli_error`, `task_failed`, `output_limit` ou `timeout`. A tarefa nunca é reenviada. Não há substituição de modelo.
+Retorna um dicionário JSON. Em sucesso, `ok=True`, `output` contém somente a resposta final, `error=""`, `model` contém o identificador completo confirmado em `init`, `effort` é o nível codificado nele, `diagnostics` indica se a tarefa escreveu em stderr e `warning` recomenda conferência nesse caso. Em falha, `ok=False`, `output=""`, `error` é uma mensagem local e `code` identifica o motivo: `invalid_goal`, `invalid_workdir`, `invalid_effort`, `invalid_timeout`, `invalid_read_only`, `permission_denied`, `cli_missing`, `auth`, `model_unavailable`, `route_mismatch`, `invalid_output`, `cli_error`, `task_failed`, `output_limit` ou `timeout`. A tarefa nunca é reenviada. Não há substituição de modelo.
+
+Em `permission_denied`, a CLI registrou `denied_actions` não vazio. A resposta parcial é descartada mesmo com `SUCCESS` e saída zero. O erro informa a quantidade de recusas e nomes de ferramentas conhecidos, nunca os argumentos. Uma resposta vazia sem essa evidência continua sendo `invalid_output`.
+
+Em `timeout`, `stage` distingue autenticação (`login`), catálogo (`catalog`), espera pelo primeiro evento (`init`), execução (`execution`) e espera pela saída do processo (`exit`). `step_updates` conta eventos, não tarefas concluídas. Antes de repetir a tarefa, confira possíveis efeitos parciais.
 
 ## O que roda
 
@@ -25,7 +30,7 @@ agy -p "<tarefa inteira>" --model gemini-4-neon-high --output-format stream-json
 
 O sufixo do identificador fixa o esforço sem alterar preferências. `--settings` pede [modo padrão nesta execução](https://antigravity.google/docs/settings?tab=cli), sem consentimento automático; a expansão de comandos de barra e skills na entrada é desativada. Não há flags de dispensa de permissões, continuação de conversa, stdin interativo ou reprodução de chamadas pelo Hermes.
 
-O adaptador exige `init` com o identificador completo, diretório esperado e `permission_mode=request-review`. Divergências observadas interrompem a execução. Exige um único `result` final com `SUCCESS`, resposta não vazia e código de saída zero. Um formato diferente da CLI falha em vez de aceitar uma seleção incerta. O fluxo documenta a configuração, **não prova** qual infraestrutura interna processou cada etapa, nem confirma o esforço de forma independente. Avisos de fallback em inglês também são tratados como falha; não há como detectar uma troca invisível ao protocolo.[5]
+O adaptador exige `init` com o identificador completo, diretório esperado e `permission_mode=request-review`. Divergências observadas interrompem a execução. Exige um único `result` final com `SUCCESS`, resposta não vazia sem recusas declaradas e código de saída zero. Um formato diferente da CLI falha em vez de aceitar uma seleção incerta. O fluxo documenta a configuração, **não prova** qual infraestrutura interna processou cada etapa, nem confirma o esforço de forma independente. Avisos de fallback em inglês também são tratados como falha; não há como detectar uma troca invisível ao protocolo.[5]
 
 ## Limites operacionais
 
