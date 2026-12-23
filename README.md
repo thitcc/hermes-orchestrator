@@ -8,21 +8,32 @@ Choose who plans the work and who executes it in each Hermes Desktop chat. The o
 
 In **Capabilities → Plugins → Install from Git**, paste **one** of these sources. Review the components and commit shown before installing. Git must be available to the app.
 
-**Already have the agent plugin on a remote backend?** Use this URL on the computer running Desktop:
+### Agent already installed on a remote backend
+
+On the computer running Hermes Desktop, paste this path exactly as shown. On Windows, you don't need to find or create a plugin folder.
 
 ```text
-https://github.com/thitcc/hermes-orchestrator/tree/main/ui/hermes-orchestrator
+thitcc/hermes-orchestrator/ui/hermes-orchestrator
 ```
 
-The preview should list **Desktop UI · hermes-orchestrator** only. If it lists the agent too, cancel and check the full URL. Leave **Force reinstall** off. This entry works with the 0.1.1 agent when its Qwen route matches the one custom Qwen 4 model in your profile.
+Under **Advanced → This package includes**, check that **Desktop UI · hermes-orchestrator** is the only component. If **Agent plugin** also appears, cancel and paste the full path above. Leave **Force reinstall** off for the first attempt.
 
-**New installation?** Use the repository root for the agent and Desktop UI together:
+### New installation
+
+To install both **Agent plugin** and **Desktop UI**, use the repository root:
 
 ```text
 https://github.com/thitcc/hermes-orchestrator
 ```
 
-Choose the intended backend profile, review the code and permissions, and enable the plugin. On a remote connection the agent runs on the backend, but the Desktop UI is installed on the computer running the app. Enable the plugin in **Plugins** if it is off. If the control does not appear, run **Reload desktop plugins** and check the connected agent profile.
+Choose the backend profile and enable the plugin. With a remote connection, the agent runs on the backend and the UI runs on the computer running Desktop.
+
+### If the installer says “already exists”
+
+- **`Plugin 'hermes-orchestrator' already exists`** means the agent plugin is already installed. If you only need the UI, cancel and use the [Desktop-only path](#agent-already-installed-on-a-remote-backend). Don't force a reinstall of both components.
+- **`Desktop plugin 'hermes-orchestrator' already exists`** means the local plugin folder already exists. If the control already works, cancel. To replace the local copy, first confirm the preview lists **Desktop UI only**. Back up any local edits, turn on **Force reinstall**, then click **Retry**. This replaces the local UI folder without reinstalling the remote agent.
+
+After installation, look for the icon next to the model selector. Click it to open **Orchestrator → Enable for this chat**. If the icon is missing, check that the plugin is enabled in **Plugins**, run **Reload desktop plugins**, and verify the connected agent profile.
 
 ## Use it
 
@@ -49,6 +60,7 @@ Qwen discovery checks custom providers, not endpoint locality. Verify the endpoi
 
 ## Trust and compatibility
 
+- The 0.1.2 Desktop UI works with the 0.1.1 agent when its Qwen route matches the one custom Qwen 4 model in your profile.
 - Install only code you trust. Agent tools can read or change project files. A project folder is not a sandbox. A local orchestrator does not keep work local when the executor is a cloud service. Do not include secrets in delegated goals.
 - Neon runs `agy` as a separate agent on the **backend** in an explicit project directory, with a local terminal backend. The goal can be visible in process arguments. See the [CLI contract and limits](docs/antigravity.md).
 - Chat settings are stored in the agent profile under `orchestrator/preferences.sqlite3`. The plugin does not change the global default model. A refusal or timeout does not undo work already done.
