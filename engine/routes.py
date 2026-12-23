@@ -87,14 +87,21 @@ def load(con, sid):
     con.execute(
         "CREATE TABLE IF NOT EXISTS preferences(id TEXT PRIMARY KEY,ver INTEGER NOT NULL,prefs TEXT NOT NULL)"
     )
-    row = con.execute("SELECT ver,prefs FROM preferences WHERE id=?", (sid,)).fetchone()
-    return (row[0], validate(json.loads(row[1]))) if row else (0, DEFAULT.copy())
+    # Keep the 0.1.3 JSON shape: that release rejects unknown keys on rollback.
+    con.execute("CREATE TABLE IF NOT EXISTS hidden_controls(id TEXT PRIMARY KEY)")
+    row = con.execute(
+        "SELECT ver, prefs, h.id FROM preferences p LEFT JOIN hidden_controls h ON h.id=p.id WHERE p.id=?",
+        (sid,),
+    ).fetchone()
+    if not row:
+        return 0, DEFAULT.copy(), False
+    return row[0], validate(json.loads(row[1])), row[2] is not None
 
 
 def read(db, sid):
     with closing(sqlite3.connect(db)) as con:
-        ver, v = load(con, sid)
-        return dict(v, version=ver)
+        ver, v, hidden = load(con, sid)
+        return dict(v, version=ver, hidden=hidden)
 
 
 def update(db, sid, version, changes):
@@ -102,12 +109,23 @@ def update(db, sid, version, changes):
         raise ValueError("changes required")
     with closing(sqlite3.connect(db)) as con, con:
         con.execute("BEGIN IMMEDIATE")
-        ver, v = load(con, sid)
+        ver, v, hidden = load(con, sid)
         if type(version) is not int or ver != version:
             raise ValueError("conflict: reopen settings")
+        if "hidden" in changes:
+            changes = changes.copy()
+            hidden = changes.pop("hidden")
+            if type(hidden) is not bool:
+                raise ValueError("hidden")
+            if hidden:
+                con.execute(
+                    "INSERT OR IGNORE INTO hidden_controls(id) VALUES(?)", (sid,)
+                )
+            else:
+                con.execute("DELETE FROM hidden_controls WHERE id=?", (sid,))
         result = validate(v | changes)
         con.execute(
             "INSERT OR REPLACE INTO preferences VALUES(?,?,?)",
             (sid, ver + 1, json.dumps(result, allow_nan=False)),
         )
-        return dict(result, version=ver + 1)
+        return dict(result, version=ver + 1, hidden=hidden)

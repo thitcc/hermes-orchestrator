@@ -1,8 +1,8 @@
 # Hermes Orchestrator
 
-Choose who plans the work and who executes it in each Hermes Desktop chat. The orchestrator stays in Hermes, delegates a complete task, then checks the result. For example, use a local Qwen 4 model to lead and Gemini 4 Neon to implement a change.
+Choose who plans the work and who executes it in each Hermes chat. The orchestrator stays in Hermes, delegates a complete task, then checks the result. For example, use a local Qwen 4 model to lead and Gemini 4 Neon to implement a change.
 
-**Experimental · 0.1.3** — Independent plugin. Tested against Hermes Agent 1.0.8 with a Linux backend. Not an official catalog entry.
+**Experimental · 0.1.4** — Independent plugin. Tested against Hermes Agent 1.0.8 with a Linux backend. Not an official catalog entry.
 
 ## Install from Git
 
@@ -35,7 +35,30 @@ Choose the backend profile and enable the plugin. With a remote connection, the 
 
 After installation, look for the icon next to the model selector. Click it to open **Orchestrator → Enable for this chat**. If the icon is missing, check that the plugin is enabled in **Plugins**, run **Reload desktop plugins**, and verify the connected agent profile.
 
-## Use it
+## Use commands without an icon
+
+The **agent plugin** handles `/orch` directly. Send one command at a time in a project chat. It does not interpret ordinary text as settings, run an executor or change the global model. No Desktop extension is required to use the commands.
+
+| Command | Effect in this chat |
+| --- | --- |
+| `/orch` or `/orch status` | Show the saved pair, on/off state and Desktop visibility preference. |
+| `/orch help` | List syntax and supported choices. |
+| `/orch on` | Enable the saved pair. The first default is Astra High → Neon High. |
+| `/orch qwen low neon high` | Choose the lead, lead effort, executor and executor effort, then enable. |
+| `/orch off` | Disable orchestration, keeping the pair. |
+| `/orch hide` or `/orch show` | Hide or restore the Desktop control without toggling orchestration. |
+
+Use `astra`, `opus` or `qwen` as lead and any of those or `neon` as executor. Efforts: `low`, `medium`, `high`; `xhigh` only for Neon. Wait until the chat is idle before changing settings.
+
+**Select the matching lead and effort in Hermes.** Unlike the Desktop picker, a command saves the pair but does not switch the native chat model. For example, choose Astra and High in the chat, then send `/orch astra high neon high`. `ON` means enabled, not proof that an executor ran. If the reply says **paused** or **unverified**, check the native controls and run `/orch status` again. The running agent is checked before delegation.
+
+Commands require a connected client that forwards plugin slash commands to the gateway. Start with `/orch status` and expect `Orchestrator OFF` in a fresh chat. If the app treats this as a prompt or reports an unknown command, stop: that is not a plugin response. The official Mobile app still needs device verification. There is no Mobile icon in this release.
+
+Live visibility and refresh require the 0.1.4 Desktop UI and agent. If another device changed the settings while disconnected, refocus or reopen the chat. Don't disable the whole plugin to hide its icon.
+
+![Desktop composer with only native controls after hiding the Orchestrator](docs/command-only.png)
+
+## Use the Desktop control
 
 1. Open a chat in a project. Click the icon next to the model and switch on **Enable for this chat**. New chats start off. The initial selection is Astra High → Neon High.
 2. Pick the orchestrator, executor and reasoning effort separately. Changing the orchestrator requests a model change for this session. If Hermes asks for confirmation, confirm it there first. Disabling orchestration does not restore the previous chat model.

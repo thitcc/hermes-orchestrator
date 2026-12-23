@@ -26,6 +26,10 @@ def attach(ctx):
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     db = folder / "preferences.sqlite3"
 
+    from .commands import register
+
+    register(ctx, db, current)
+
     def settings(params, *, session_id, **kw):
         if not session_id or set(params) - {
             "session_id",

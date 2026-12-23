@@ -75,6 +75,8 @@ Arraste direto, sem inércia, após 4 px. Guardar proporções por conversa. Can
 
 Um único botão nos quatro estados: desligado, fixo destacado, flutuante compacto, flutuante com nomes e esforços. O seletor usa “Qwen 4” e o controle flutuante usa “Qwen”, sem expor o ID local. Se a escolha de líder Qwen for ambígua ou não estiver disponível, conservar a seleção e mostrar o aviso. O catálogo de execução deste plugin é restrito; o catálogo nativo do Hermes continua disponível. Os controles de posição aparecem só no modo flutuante. O reset aparece quando há uma posição salva. High é o padrão nos dois papéis. XHigh só aparece para o executor Neon, com essa mesma grafia no seletor e no rótulo flutuante. Ao mudar de Neon XHigh para outro executor, exibir High.
 
+No modo somente comandos, `/orch hide` oculta o botão fixo ou flutuante e fecha o menu sem deixar espaço reservado. Modelo e esforço nativos continuam independentes. `/orch show` restaura o controle da conversa. Visibilidade não altera a dupla nem liga ou desliga a orquestração.
+
 ## Do's and Don'ts
 
 Não duplicar o controle. Nunca mostrar Neon na lista de orquestradores. Não injetar elementos no menu do Hermes, não usar classes internas do compositor nem reescrever o tema global.

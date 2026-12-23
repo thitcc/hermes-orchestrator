@@ -31,6 +31,12 @@ HO_NATIVE=60351 QA_DIR="$lab/reports" tests/ui/node_modules/.bin/playwright test
 
 Sem `HO_NATIVE` roda apenas o cenário leve, sem a cópia do Desktop. Os testes de interface exercitam os dois tamanhos de Chromium. O teste nativo usa `loadRuntimePlugin` e `ChatBar` do checkout. A ponte de teste chama o handler Python real de preferências, mas substitui a rede e a troca de modelo. A autoridade do gateway é exercitada separadamente em `test_rpc.py`. `test_native.py` cria o agente filho real com um provedor customizado de teste e substitui a inferência, com sockets bloqueados. Nenhuma dessas provas valida a assinatura, a comunicação com o modelo nem o uso de franquia.
 
+## Comandos por conversa
+
+O teste `test_commands.py` exercita o handler registrado, com sessão vinculada e autoridade de teste. `test_rpc.py` verifica as recusas de `slash.exec` e `command.dispatch` para outra identidade e para clientes sem `session:control`. A fixture do compositor injeta o evento `plugin.hermes-orchestrator.changed` após gravar a preferência. A largura compacta não equivale ao aplicativo Mobile.
+
+Para conferir a integração, use um gateway descartável com o plugin habilitado e duas conversas. Envie `/orch status`, `/orch astra high neon high` e `/orch hide` na primeira. Confira a resposta do comando, sem turno de modelo. A segunda deve continuar desligada e visível. Restaure com `/orch show`. Tente `/orch neon low astra high`: o comando deve exibir o uso e preservar a seleção. Confira `/orch off` e `/orch on` depois de reconectar. Teste o encaminhamento separadamente em cada cliente.
+
 ## Instalação e manutenção
 
 Use um perfil de teste. Rode `python -m hermes_cli.main plugins validate "$project" --json`. Confira separadamente os avisos sobre APIs internas e seletores do compositor. Teste os dois links do README em instalações limpas: a raiz deve oferecer o agente e a interface; o subdiretório deve oferecer apenas a interface. Verifique que duas conversas novas iniciam com a orquestração desativada e que habilitar uma não afeta a outra.

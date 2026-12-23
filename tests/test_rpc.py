@@ -35,7 +35,7 @@ def test_plugin_rpc(tmp_path, monkeypatch):
 
     async def run():
         auth = await initialize_session_authority(
-            runner, profile_id="p", instance_id="owner"
+            runner, profile_id=str(tmp_path), instance_id="owner"
         )
         package = Path(__file__).resolve().parents[1]
         f = tmp_path / "plugins" / "hermes-orchestrator"
@@ -65,6 +65,12 @@ def test_plugin_rpc(tmp_path, monkeypatch):
             auth, object(), {"user_id": "owner", "capabilities": ["session:read"]}
         )
 
+        submitter = AuthorityConnection(
+            auth,
+            object(),
+            {"user_id": "owner", "capabilities": ["session:read", "session:submit"]},
+        )
+
         async def select(client, sid, **args):
             reply = await client.dispatch(
                 {
@@ -87,6 +93,22 @@ def test_plugin_rpc(tmp_path, monkeypatch):
             )["version"] == 1
             assert (await select(reader, A))["data"]["reason"] == "permission_denied"
             assert (await select(owner, C))["data"]["reason"] == "permission_denied"
+            for method, params in (
+                ("slash.exec", {"command": "/orch off"}),
+                ("command.dispatch", {"name": "orch", "arg": "off"}),
+            ):
+                for client, sid in ((reader, A), (submitter, A), (owner, C)):
+                    reply = await client.dispatch(
+                        {
+                            "id": 2,
+                            "method": method,
+                            "params": {"session_id": sid, **params},
+                        }
+                    )
+                    assert reply["error"]["data"]["reason"] == "permission_denied", (
+                        reply
+                    )
+            assert (await select(owner, A))["enabled"] is True
             assert "error" in await select(owner, None)
             assert "error" in await select(owner, A, session_key=B)
             assert "error" in await select(
@@ -156,6 +178,7 @@ def test_plugin_rpc(tmp_path, monkeypatch):
         finally:
             await owner.close()
             await reader.close()
+            await submitter.close()
             mgr.unload("hermes-orchestrator")
 
     asyncio.run(run())

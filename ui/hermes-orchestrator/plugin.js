@@ -136,19 +136,34 @@ function Control({ id }) {
       throw Error("Session settings changed or unavailable.");
     return v;
   };
+  // A session event is an invalidation, never a source of routing data.
+  // Reads and writes can resolve out of order across attached clients.
+  const accept = (next) =>
+    set((old) => (!old || next.version > old.version ? next : old));
   useEffect(() => {
     alive.current = true;
     let disposed = false;
-    read()
-      .then((v) => {
-        if (!disposed) set(v);
-      })
-      .catch(() => {
-        if (!disposed)
-          fail("Orchestrator unavailable. Check the agent plugin.");
-      });
+    const refresh = () =>
+      read()
+        .then((v) => {
+          if (!disposed) accept(v);
+        })
+        .catch(() => {
+          if (!disposed)
+            fail("Orchestrator unavailable. Check the agent plugin.");
+        });
+    const unsubscribe = host.onEvent(
+      "plugin.hermes-orchestrator.changed",
+      (event) => {
+        if (event.session_id === id) refresh();
+      },
+    );
+    window.addEventListener("focus", refresh);
+    refresh();
     return () => {
       disposed = true;
+      unsubscribe();
+      window.removeEventListener("focus", refresh);
       alive.current = false;
     };
   }, [id]);
@@ -187,7 +202,7 @@ function Control({ id }) {
         picked = true;
       }
       const committed = await read({ changes, version: state.version });
-      if (alive.current) set(committed);
+      if (alive.current) accept(committed);
     } catch (e) {
       if (!alive.current) return;
       fail(
@@ -197,7 +212,7 @@ function Control({ id }) {
       );
       try {
         const v = await read();
-        if (alive.current) set(v);
+        if (alive.current) accept(v);
       } catch {}
       show(true);
     } finally {
@@ -207,6 +222,13 @@ function Control({ id }) {
   }
   useLayoutEffect(() => {
     if (!state) return;
+    if (state.hidden) {
+      drag.current = null;
+      moved.current = false;
+      show(false);
+      fail("");
+      return;
+    }
     const b = btn.current,
       m = menu.current,
       r = root.current,
@@ -269,7 +291,7 @@ function Control({ id }) {
             type: "button",
             onClick: async () => {
               try {
-                set(await read());
+                accept(await read());
                 fail("");
               } catch {}
             },
@@ -277,6 +299,7 @@ function Control({ id }) {
           error + " Retry",
         )
       : null;
+  if (state.hidden) return null;
   const floating = state.enabled && state.floating;
   function start(e) {
     if (!floating || blocked || drag.current || e.button !== 0 || !e.isPrimary)
