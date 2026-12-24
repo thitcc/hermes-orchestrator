@@ -18,7 +18,7 @@ Effort: use listed levels (default for models without a dial).
 Choose the matching chat model and effort in Hermes."""
 
 
-def leader_matches(sid, value, details):
+def leader_matches(sid, value, details, options=None):
     # A slash handler has no client capability for session.model. Never
     # impersonate the user or replace the profile model. This is advisory;
     # native.matches checks the actual agent again before each delegation.
@@ -43,11 +43,10 @@ def leader_matches(sid, value, details):
     details.append(
         f"{agent.provider}/{agent.model} {(agent.reasoning_config or {}).get('effort', 'default')}"
     )
-    return matches(
-        agent,
-        value["lead"],
-        value["lead_effort"],
-    )
+    route = routes.resolve(value["lead"], options=options)
+    if not route:
+        return False
+    return matches(agent, value["lead"], value["lead_effort"], route=route)
 
 
 def label(choice):
@@ -56,10 +55,10 @@ def label(choice):
     return choice
 
 
-def describe(sid, value):
+def describe(sid, value, options=None):
     pair = " → ".join(
         f"{label(value[m])} {value[e].title() if value[e] != 'xhigh' else 'XHigh'}"
-        for m, e in [("lead", "lead_effort"), ("executor", "effort")]
+        for m, e in routes.ROLES
     )
     limit = (
         f"Hermes default ({value['hermes_children']})"
@@ -73,7 +72,7 @@ def describe(sid, value):
         matched = None
         details = []
         with suppress(Exception):
-            matched = leader_matches(sid, value, details)
+            matched = leader_matches(sid, value, details, options)
         if not matched:
             why = "Delegation paused" if matched is False else "Leader unverified"
             actual = f" Current: {details[0]}." if details else ""
@@ -85,6 +84,21 @@ def describe(sid, value):
     return f"Orchestrator {'ON' if value['enabled'] else 'OFF'} · {pair} · Desktop {'hidden' if value['hidden'] else 'visible'}\n{' → '.join(pins)}\nMax concurrent children: {limit}{note}"
 
 
+def _catalog():
+    try:
+        return routes.catalog()
+    except (
+        LookupError,
+        RuntimeError,
+        ValueError,
+        TypeError,
+        OSError,
+        ImportError,
+        AttributeError,
+    ) as exc:
+        raise routes.RouteError("Catalog unavailable. Retry /orch models.") from exc
+
+
 def models(parts):
     page = (
         int(parts.pop()) if parts and parts[-1].isascii() and parts[-1].isdigit() else 1
@@ -92,7 +106,7 @@ def models(parts):
     term = " ".join(parts).casefold()
     rows = [
         f"{k} · {v['name']} · {', '.join(v['efforts'])}"
-        for k, v in routes.catalog().items()
+        for k, v in _catalog().items()
         if term in (k + " " + v["name"]).casefold()
     ]
     if not rows:
@@ -179,7 +193,7 @@ def register(ctx, db, current, pool=None):
             if parts and parts[0].lower() == "models":
                 try:
                     return models(parts[1:])
-                except (LookupError, RuntimeError, ValueError, TypeError, OSError):
+                except (LookupError, ValueError, TypeError):
                     return "Catalog unavailable."
             if pool and parts == ["jobs"]:
                 return (
@@ -201,29 +215,30 @@ def register(ctx, db, current, pool=None):
                 )
         try:
             changes = parse(raw)
+        except routes.RouteError as ex:
+            return f"{ex} No changes."
         except ValueError:
             return "Invalid command. No changes.\n" + HELP
         try:
             before = routes.read(db, sid)
             if not changes or all(before[k] == v for k, v in changes.items()):
                 return describe(sid, before)
-            if changes.get("enabled"):
-                pair = before | changes
-                if not all(routes.resolve(pair[key]) for key in ("lead", "executor")):
-                    return "Unavailable or ambiguous route (Qwen needs one match). Check /orch models. No changes."
+            options = _catalog() if changes.get("enabled") else None
             if not idle_chat(sid, session_key):
                 return "Chat busy or unavailable. Retry /orch when idle."
-            saved = routes.update(db, sid, before["version"], changes)
-        except ValueError:
+            saved = routes.update(db, sid, before["version"], changes, options=options)
+        except routes.RouteError as ex:
+            return f"{ex} No changes."
+        except routes.SettingsConflict:
             return "Settings changed. Check /orch status and retry."
-        except (OSError, sqlite3.Error):
+        except (ValueError, OSError, sqlite3.Error):
             return "Settings unavailable. Check /orch status."
         except (LookupError, RuntimeError, ImportError, AttributeError, TypeError):
             return "Cannot verify this chat. Check /orch status."
         # A disconnected viewer does not undo the committed change.
         with suppress(Exception):
             ctx.emit_to_session(sid, "changed", {"version": saved["version"]})
-        return describe(sid, saved)
+        return describe(sid, saved, options)
 
     ctx.register_command(
         "orch",

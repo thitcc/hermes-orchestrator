@@ -55,14 +55,13 @@ def attach(ctx):
             if params.get("catalog") is True and "changes" not in params:
                 options = routes.catalog()
                 aliases = {}
-                for name in ("astra", "opus", "qwen"):
+                # A legacy Qwen alias has no authoritative provider. Let the
+                # existing unavailable-model state require an explicit choice.
+                for name in ("astra", "opus"):
                     pin = routes.key(name, options)
                     if pin in options:
-                        if name == "qwen":
-                            aliases[name] = pin
-                        else:
-                            aliases[pin] = name
-                            options[name] = options.pop(pin)
+                        aliases[pin] = name
+                        options[name] = options.pop(pin)
                 return {"models": options, "aliases": aliases}
             if "changes" in params:
                 return routes.update(

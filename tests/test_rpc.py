@@ -83,6 +83,10 @@ def test_plugin_rpc(tmp_path, monkeypatch):
 
         try:
             assert (await select(owner, A))["enabled"] is False
+            catalog = await select(owner, A, catalog=True)
+            # The Desktop must not switch to an inferred endpoint before saving.
+            assert "custom:studio/Qwen4-Demo" in catalog["models"]
+            assert "qwen" not in catalog["aliases"]
             assert (await select(owner, A, version=0, changes={"enabled": True}))[
                 "executor"
             ] == "neon"
