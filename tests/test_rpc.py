@@ -83,6 +83,13 @@ def test_plugin_rpc(tmp_path, monkeypatch):
 
         try:
             assert (await select(owner, A))["enabled"] is False
+            # Exercise actual discovery, not a mock of either host entry point.
+            (entry,) = (
+                p for p in mgr.list_plugins() if p["name"] == "hermes-orchestrator"
+            )
+            assert entry["enabled"] and not entry["error"]
+            assert (entry["commands"], entry["tools"], entry["hooks"]) == (1, 2, 2)
+            assert callable(plugins.get_plugin_command_handler("orch"))
             catalog = await select(owner, A, catalog=True)
             # The Desktop must not switch to an inferred endpoint before saving.
             assert "custom:studio/Qwen4-Demo" in catalog["models"]

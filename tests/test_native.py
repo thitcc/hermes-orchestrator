@@ -1,11 +1,11 @@
 """Offline native child contract and cancellation lifecycle tests."""
 
+import json
 import socket
 from threading import Event, Thread, current_thread
 from types import SimpleNamespace
 
 import pytest
-import yaml
 
 from engine import native, routes
 
@@ -29,7 +29,7 @@ def test_native_worker(tmp_path, monkeypatch):
             }
         ]
     }
-    (tmp_path / "config.yaml").write_text(yaml.safe_dump(config))
+    (tmp_path / "config.yaml").write_text(json.dumps(config))
     assert routes.resolve("qwen") == ("custom:example", model)
     seen = []
 
