@@ -112,6 +112,7 @@ def execute(
     restriction = None
     ready = False
     ended = Event()
+    watcher = None
     try:
         child = children[0][2]
         if not matches(child, choice, effort, selection) or getattr(
@@ -132,13 +133,14 @@ def execute(
 
             def watch():
                 while not ended.wait(0.15):
-                    if cancel.is_set():
+                    if cancel.is_set() and not ended.is_set():
                         _signal_child_stop(child, "Orchestrator stopped")
                         return
 
             if cancel.is_set():
                 return {"error": "Cancelled before start."}
-            Thread(target=watch, daemon=True).start()
+            watcher = Thread(target=watch, daemon=True)
+            watcher.start()
         ready = True
         out = api._run_single_child(
             0,
@@ -151,6 +153,9 @@ def execute(
         )
     finally:
         ended.set()
+        if ready and watcher is not None:
+            # A host stop already in flight must not block teardown indefinitely.
+            watcher.join(timeout=0.25)
         if restriction is not None:
             _RESTRICTED.reset(restriction)
             with _LOCK:

@@ -145,14 +145,14 @@ def attach(ctx):
                 or type(args.get("cancel", False)) is not bool
             ):
                 return {"error": "Use job_id alone or with cancel."}
-            if args.get("cancel"):
-                return pool.cancel(sid, jid)
         options = routes.catalog()
         lead = routes.resolve(r["lead"], r["lead_effort"], options)
         if not lead or not native.matches(parent, r["lead"], r["lead_effort"], lead):
             return {
                 "error": "Orchestrator changed. Reconcile model and effort in the menu."
             }
+        if follow and args.get("cancel"):
+            return pool.cancel(sid, jid)
         seconds = jobs.window()
         if not follow:
             goals = [args["goal"]] if "goal" in args else args.get("tasks")

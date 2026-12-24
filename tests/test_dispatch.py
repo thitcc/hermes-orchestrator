@@ -262,3 +262,20 @@ def test_conflicting_host_workspace(session, monkeypatch):
     other = Path(cwd.__file__).parent
     monkeypatch.setattr(cwd, "scoped_session_cwd", lambda: str(other))
     assert "error" in call(goal="do not edit")
+
+
+def test_cancel_verifies_leader_and_never_fetches_results(session, monkeypatch):
+    change, call, _, parent, _ = session
+    monkeypatch.setattr(
+        plugin, "neon", lambda **kw: {"ok": True, "output": "private result"}
+    )
+    change(enabled=True)
+    done = call(goal="review", read_only=True)
+    assert done["ok"], done
+    jid = done["job_id"]
+    parent.reasoning_config = {"effort": "low"}
+    assert "Reconcile" in call(job_id=jid, cancel=True).get("error", "")
+    parent.reasoning_config = {"effort": "high"}
+    assert call(job_id=jid, cancel=True) == {"job_id": jid, "state": "complete"}
+    assert call(job_id=jid)["output"] == "private result"
+    assert "error" in call(job_id="unknown", cancel=True)
