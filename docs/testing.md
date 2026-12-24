@@ -46,6 +46,12 @@ Para 1.1.0 use um checkout descartável da tag `v1.1.0` em `source_tree` e subst
 3. Em um projeto descartável, teste Neon em revisão e em edição. Confira os arquivos antes e depois e valide uma execução acima do prazo da ferramenta. Distinguir uma CLI de teste de uma tarefa com inferência real. Exercite também a falta de permissão, saída inválida e inatividade.
 4. Abra preferências de 0.1.4 com a nova versão, confirme visibilidade e limite herdado, depois reverta e retorne. Uma rota sem representação antiga não pode ativar outro provedor. Um recibo incerto não deve relançar o trabalho.
 
+## Regressões de revisão e controle
+
+- Crie arquivos de teste com valores aleatórios diferentes. Peça ao líder um único lote de revisões Neon somente leitura, uma por arquivo, e uma consulta adicional a um arquivo opcional ausente. Não dê o gabarito ao líder. Observe as chamadas sem recusar, reescrever ou completar solicitações no lugar dele. Verifique `required_files`, um único `job_id`, ordem dos resultados, limite de filhos, avisos e a íntegra dos arquivos antes e depois.
+- Separe sucesso com aviso de resposta candidata: retire a declaração dos alvos e verifique `review_required`. Uma falha explícita no alvo, uma escrita malsucedida, recusa ou troca de rota não pode produzir conteúdo aproveitável. Não salve eventos privados como fixtures.
+- Altere o esforço do líder após uma execução. A ferramenta deve recusar o cancelamento até a reconciliação e não devolver a resposta ao cancelar. Verifique também que uma rota Qwen antiga não troca o modelo da conversa antes da seleção explícita.
+
 ## Instalação e manutenção
 
 Use um perfil de teste. Rode `python -m hermes_cli.main plugins validate "$project" --json`. Confira separadamente os avisos sobre APIs internas e seletores do compositor. Teste os dois links do README em instalações limpas: a raiz deve oferecer o agente e a interface; o subdiretório deve oferecer apenas a interface. Verifique que duas conversas novas iniciam com a orquestração desativada e que habilitar uma não afeta a outra.
