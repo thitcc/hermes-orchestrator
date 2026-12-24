@@ -5,14 +5,16 @@ Não use o perfil principal para os testes abaixo. Use o Python do Hermes, Node 
 ```bash
 set -euo pipefail
 project=$PWD
-source_tree=$HOME/.hermes/hermes-agent
+source_tree=${HERMES_SOURCE:?use um checkout limpo do Hermes compatível com o Python de teste}
+core=$(git -C "$source_tree" rev-parse HEAD)
+printf 'Hermes: %s\n' "$core"
 lab=$(mktemp -d "$TMPDIR/orch-check.XXXXXXXX")
 mkdir -p "$lab/home/.hermes" "$lab/client"
-git -C "$source_tree" archive a6a705983d77be85fa50121eb5f7768f4f6c321d apps/desktop apps/shared scripts package.json pnpm-lock.yaml pnpm-workspace.yaml | tar -x -C "$lab/client"
-python -m pip install --target "$lab/testlibs" pytest==9.2.0
+git -C "$source_tree" archive "$core" apps/desktop apps/shared scripts package.json pnpm-lock.yaml pnpm-workspace.yaml | tar -x -C "$lab/client"
+python -c 'import pytest; print(pytest.__version__)'  # ambiente de teste do mesmo core
 npm ci --prefix tests/ui --ignore-scripts
 export HOME="$lab/home" TMPDIR="$lab" HERMES_HOME="$lab/home/.hermes" HERMES_RUNTIME_DIR="$lab/run" CI=1
-export PYTHONPATH="$lab/testlibs:$project:$source_tree" PYTHONDONTWRITEBYTECODE=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
+export HERMES_DISABLE_LAZY_INSTALLS=1 PYTHONPATH="$project:$source_tree" PYTHONDONTWRITEBYTECODE=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
 python -m pytest -p no:cacheprovider --tb=short -q tests
 python tests/ui/prepare.py "$lab/client"
 (cd "$lab/client" && pnpm --filter './apps/desktop...' install --frozen-lockfile --ignore-scripts --reporter=silent)
@@ -39,7 +41,7 @@ Para conferir a integração, use um gateway descartável com o plugin habilitad
 
 ## Supervisão e compatibilidade
 
-Para 1.1.0 use um checkout descartável da tag `v1.1.0` em `source_tree` e substitua o SHA do `git archive` por `064c0c9df2d1df27a813b5978bcd11fd757dcb2d`. Não misture o core de uma versão com os testes da outra. Confira `/orch models` e escolha rotas existentes no perfil descartável: o atalho Astra só funciona quando configurado.
+Para reproduzir uma execução, use o commit informado no resumo do job `resolve` e as dependências desse checkout. Veja a [política de compatibilidade](compatibility.md). Não misture o core de uma versão com os testes da outra. Confira `/orch models` e escolha rotas existentes no perfil descartável: o atalho Astra só funciona quando configurado.
 
 1. Em um gateway de teste, configure um provedor local de fixture com nome de exibição diferente do slug. Selecione o ID exato nos dois papéis. Faça o líder enviar três tarefas distintas com `/orch children 2` e bloqueie a resposta das duas primeiras. Confira que a terceira não iniciou e outra conversa ainda responde.
 2. Aguarde duas respostas `running` com o mesmo ID. Desconecte o cliente, libere as tarefas e confira três execuções, ordem de entrada e uma única resposta final na conversa correta. Não habilite injeção de mensagens. Repita cancelando antes de liberar a fila. Teste também a recusa de uma ferramenta de escrita em lote nativo.

@@ -1,6 +1,21 @@
 from threading import Barrier, Event
 
-from engine import plugin
+from engine import jobs, plugin
+
+
+def test_wait_yields_before_either_host_deadline(monkeypatch):
+    from agent import tool_executor
+
+    for concurrent, sequential in [(40, 10), (5, 40), (None, 5), (0, None), (600, 600)]:
+        monkeypatch.setattr(
+            tool_executor, "_resolve_concurrent_tool_timeout", lambda c=concurrent: c
+        )
+        monkeypatch.setattr(
+            tool_executor, "_resolve_sequential_tool_timeout", lambda s=sequential: s
+        )
+        seconds = jobs.window()
+        assert 0 < seconds <= 240
+        assert all(seconds < limit for limit in (concurrent, sequential) if limit)
 
 
 def test_parallel_order_scope_and_duplicate(tmp_path):
