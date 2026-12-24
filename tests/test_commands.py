@@ -88,8 +88,8 @@ def test_never_infer_or_accept_overrides(chat, idle):
         "on please",
         "on --session a",
         "neon high astra high",
-        "astra xhigh neon low",
-        "astra low opus xhigh",
+        "astra ultra neon low",
+        "astra low opus persistent",
         "astra high qwen turbo",
         "astra high neon high extra",
         "on\noff",
@@ -268,3 +268,70 @@ def test_children_and_catalog(chat, idle, monkeypatch):
     assert "custom:studio/Qwen4-Demo" in call("custom:studio/Qwen4-Demo low neon high")
     assert routes.read(db, "local-a")["lead"] == "custom:studio/Qwen4-Demo"
     assert "custom:studio/Qwen4-Demo" in call("status")
+
+
+def test_off_and_extended_efforts_in_commands(chat, idle, monkeypatch):
+    from gateway import session_policy
+
+    call, db, events = chat
+    idle.sessions["local-a"].source = object()
+    pin = "custom:studio/Qwen4-Demo"
+    policy = NS(
+        effective=lambda *a, **k: (
+            {"model": {"provider": "custom:studio"}},
+            "Qwen4-Demo",
+        ),
+        current_reasoning_config=lambda *a: {"enabled": False},
+    )
+    monkeypatch.setattr(session_policy, "policy_for_source", lambda *a: policy)
+    assert "none" in call("models qwen")
+    result = call(f"{pin} NONE {pin} XHigh")
+    assert f"{pin} Off → {pin} XHigh" in result and "paused" not in result
+    assert routes.read(db, "local-a")["lead_effort"] == "none"
+    mismatch = call("astra xhigh qwen none")
+    assert "Astra XHigh" in mismatch and f"Current: {pin} Off" in mismatch
+    assert routes.read(db, "local-a")["effort"] == "none"
+    for invalid in (
+        "astra none neon high",
+        "qwen default neon low",
+        "astra high neon none",
+        "astra high neon max",
+    ):
+        assert "No changes" in call(invalid)
+    assert len(events) == 2 and routes.read(db, "local-a")["version"] == 2
+
+
+def test_status_pauses_if_saved_effort_is_no_longer_supported(chat, idle, monkeypatch):
+    from gateway import session_policy
+
+    call, db, events = chat
+    idle.sessions["local-a"].source = object()
+    policy = NS(
+        effective=lambda *a, **k: (
+            {"model": {"provider": "openai-codex"}},
+            "gpt-6.3-astra",
+        ),
+        current_reasoning_config=lambda *a: {"effort": "xhigh"},
+    )
+    monkeypatch.setattr(session_policy, "policy_for_source", lambda *a: policy)
+    rows = routes.providers()
+    monkeypatch.setattr(routes, "providers", lambda: rows)
+    assert "paused" not in call("astra xhigh neon high")
+    rows[0]["capabilities"] = {"gpt-6.3-astra": {"reasoning_efforts": ["low"]}}
+    assert "paused" in call("status")
+    assert "paused" in call("on")
+    assert len(events) == 1 and routes.read(db, "local-a")["lead_effort"] == "xhigh"
+
+
+def test_status_flags_stale_executor_without_suggesting_a_leader_change(
+    chat, idle, monkeypatch
+):
+    call, db, events = chat
+    rows = routes.providers()
+    monkeypatch.setattr(routes, "providers", lambda: rows)
+    assert "ON" in call("astra high qwen xhigh")
+    rows[-1]["capabilities"] = {"Qwen4-Demo": {"reasoning": False}}
+    reply = call("status")
+    assert "paused" in reply and "executor" in reply and "/orch models" in reply
+    assert "manually" not in reply
+    assert len(events) == 1 and routes.read(db, "local-a")["effort"] == "xhigh"

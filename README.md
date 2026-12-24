@@ -2,7 +2,7 @@
 
 Choose who plans the work and who executes it in each Hermes chat. The orchestrator stays in Hermes, delegates a complete task, then checks the result. For example, use a local Qwen 4 model to lead and Gemini 4 Neon to implement a change.
 
-**Experimental · 0.2.1** — Independent plugin. Tested against Hermes Agent 1.0.8 and 1.1.0 with a Linux backend. Not an official catalog entry.
+**Experimental · 0.3.0** — Independent plugin for Hermes Agent and Desktop 1.1.0 with a Linux backend. Not an official catalog entry.
 
 ## Install from Git
 
@@ -53,13 +53,13 @@ The **agent plugin** handles `/orch` directly. Send one command at a time in a p
 | `/orch off` | Disable orchestration, keeping the pair. |
 | `/orch hide` or `/orch show` | Hide or restore the Desktop control without toggling orchestration. |
 
-Use the exact `provider/model` from the list, preserving case, or a shortcut below. For example, `/orch custom:studio/Qwen4-Demo low neon high` requires that exact configured model. Levels are route-specific; use `default` for a model without an effort control. Settings changes require an idle chat. Cancel and status are available during work if the client forwards them.
+Use the exact `provider/model` from the list, preserving case, or a shortcut below. For example, `/orch custom:studio/Qwen4-Demo low neon high` requires that exact configured model. Levels are route-specific; use `none` for Off where offered and `default` for a model without an effort control. Settings changes require an idle chat. Cancel and status are available during work if the client forwards them.
 
 **Select the matching lead and effort in Hermes.** Unlike the Desktop picker, a command saves the pair but does not switch the native chat model. For example, choose Astra and High in the chat, then send `/orch astra high neon high`. `ON` means enabled, not proof that an executor ran. If the reply says **paused** or **unverified**, check the native controls and run `/orch status` again. The running agent is checked before delegation.
 
 Commands require a connected client that forwards plugin slash commands to the gateway. Start with `/orch status` and expect `Orchestrator OFF` in a fresh chat. If the app treats this as a prompt or reports an unknown command, stop: that is not a plugin response. On Hermes Mobile, use commands and select the lead manually. The Desktop extension does not add a Mobile icon.
 
-The 0.2.1 patch is agent-only: the 0.2.0 Desktop UI is unchanged. On Hermes Desktop 1.1.0, separate installations can show two cards: `User` is the agent and `Disk` is the local Desktop UI. Keep both for graphical controls. The host groups a unified install by package metadata, not by display name. If another device changed the settings while disconnected, refocus or reopen the chat. Don't disable the whole plugin to hide its icon.
+Update both the agent and Desktop UI for 0.3.0. On Hermes Desktop 1.1.0, separate installations can show two cards: `User` is the agent and `Disk` is the local Desktop UI. Keep both for graphical controls. The host groups a unified install by package metadata, not by display name. If another device changed the settings while disconnected, refocus or reopen the chat. Don't disable the whole plugin to hide its icon.
 
 ![Desktop composer with only native controls after hiding the Orchestrator](docs/command-only.png)
 
@@ -67,16 +67,37 @@ The 0.2.1 patch is agent-only: the 0.2.0 Desktop UI is unchanged. On Hermes Desk
 
 1. Open a chat in a project. Click the icon next to the model and switch on **Enable for this chat**. New chats start off. The initial selection is Astra High → Neon High.
 2. Pick the orchestrator, executor and reasoning effort separately. Changing the orchestrator requests a model change for this session. If Hermes asks for confirmation, confirm it there first. Disabling orchestration does not restore the previous chat model.
-3. Leave **Max concurrent children** at **Hermes default** or choose a lower limit for this chat.
-4. Optionally turn on **Float control** to drag the same button away from the composer. Only the floating button can show names and effort. Use **Reset position** to bring it back.
+3. Leave **Maximum parallel executors** at **Hermes default** or choose a lower limit for this chat.
+4. Optionally turn on **Floating control** to drag the same button away from the composer. Only the floating button can show names and effort. Use **Reset position** to bring it back.
+
+![Searchable executor catalog with read-only favorites](docs/catalog.png)
+
+[Touch catalog](docs/catalog-touch.png)
+
+Search by model or provider. The selected provider starts open. The picker reads compatible Desktop favorites on this device; it cannot add or remove them. If the list is missing, blocked or has no matches, both the section and its filter disappear. Within each provider, newer known releases come first, then undated models by name. Keep the provider and any context suffix when comparing similar options. **Off** disables reasoning where offered; **Default** is not the same setting.
+
+## Follow delegated work
+
+![A four-task batch in the Hermes composer](docs/supervision.png)
+
+Open **Orchestration** above the message field. The fraction counts finished tasks, including warnings, failures and cancellations. It is not a percentage of the work. Elapsed time and time since the last observed activity are different clocks. A queued task has not started its run clock.
+
+- **Tasks** belongs to the leader’s plan. **Subagents** belongs to Hermes. A native executor can appear there and in the batch: it is one worker, not two. The plugin does not add these counts together.
+- Select a task for its status. **Prompt** shows a preview; expand it or copy the public delegation text. **View session** follows the verified Hermes child and shows its tool sequence and public result, not raw tool data. **View activity** shows recorded events for external work such as Neon, which has no Hermes child session.
+- **Stop task** asks for confirmation. A requested stop does not undo writes or mean that a running task has already stopped. Other tasks can finish. If the connection drops, refresh the view rather than starting another batch.
+- **Leader working** means the observed batch has finished and Hermes still reports its turn as started. It does not confirm a review or a successful result. **Previous orchestration** keeps recent batches separate from **Previous tasks**. Details are temporary, not a persisted transcript archive. [Compact example](docs/supervision-touch.png).
+
+## Review project files
 
 For Neon reviews, provide relative paths when possible. The leader should call `orch_execute` with `read_only: true`. This requests CLI restrictions for this task only, not OS-level isolation. A denied action fails the task even when the CLI exits successfully.
 
 For named Neon review targets the leader can pass `required_files` alongside `read_only: true`: one array of project-relative paths per goal, in task order. Example:
 
 ```json
-{"tasks":["Review engine/jobs.py","Review engine/routes.py"],"read_only":true,"required_files":[["engine/jobs.py"],["engine/routes.py"]]}
+{"tasks":["Review engine/jobs.py","Review engine/routes.py"],"titles":["Check shutdown","Review routing"],"read_only":true,"required_files":[["engine/jobs.py"],["engine/routes.py"]]}
 ```
+
+Optional `titles` are public panel labels, one per goal (up to 96 characters each). Omit them to use numbered task names. Changing titles does not start a new job.
 
 A single `goal` also takes a nested list, e.g. `[["engine/jobs.py"]]`. These are verification targets, not a read allowlist. `completed_with_warnings` means all declared targets reported successful reads but additional file probes missed or hit directories. Check the answer against the source. An unverified candidate (`review_required`, `ok: false`) is **not** a successful review. Verify its scope before using it. A completed batch can still contain failures. Do not repeat successful tasks, expand writes after an unanswered question, or retry a terminal failure without new evidence and a changed plan. These are leader instructions, not a sandbox.
 
@@ -111,7 +132,7 @@ These are shortcuts and examples, not a fixed list. The picker uses configured H
 
 Finish or cancel outstanding work first. Back up the profile's `orchestrator` directory with the gateway stopped. Update the agent and UI together; reload the agent and Desktop plugins and verify `/orch status` plus `/orch models`. The Desktop-only Git installer may follow the latest commit; use matching files from the intended revision when pinning or reverting.
 
-Existing chat settings stay in place. Old unqualified Qwen routes stay disabled until you explicitly select the provider and model. Choose the entry under the correct provider in Desktop, or copy the full `provider/model` from `/orch models qwen` into the pair command. Changing effort or enabling alone cannot confirm the endpoint. No YAML changes are needed. To roll back, restore both 0.1.4 components. Unsupported routes appear disabled to the older build. Editing a chat on the old version supersedes that chat's newer policy. Keep the receipt database; reverting software does not revert project edits.
+Existing chat settings stay in place. Old unqualified Qwen routes stay disabled until you explicitly select the provider and model. Choose the entry under the correct provider in Desktop, or copy the full `provider/model` from `/orch models qwen` into the pair command. Changing effort or enabling alone cannot confirm the endpoint. No YAML changes are needed. To roll back, restore both components from the same previous revision. Unsupported routes appear disabled to the older build. Editing a chat on the old version supersedes that chat's newer policy. Keep the receipt database; reverting software does not revert project edits.
 
 ## Trust and compatibility
 

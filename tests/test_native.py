@@ -25,7 +25,7 @@ def test_native_worker(tmp_path, monkeypatch):
                 "name": "Example",
                 "base_url": "http://127.0.0.1:18993/v1",
                 "api_key": "fixture-only",
-                "models": {model: {}},
+                "models": {model: {"reasoning_efforts": ["low", "xhigh"]}},
             }
         ]
     }
@@ -88,6 +88,18 @@ def test_native_worker(tmp_path, monkeypatch):
         names, sid, deny, allow = restricted[0]
         assert names == {"read_file", "search_files"} and deny and not allow
         assert not native.reader_denied(sid, "write_file")
+        for level, expected in (
+            ("xhigh", {"enabled": True, "effort": "xhigh"}),
+            ("none", {"enabled": False}),
+        ):
+            pin = "custom:example/" + model
+            selection = routes.resolve(pin, level)
+            assert selection == ("custom:example", model)
+            result = native.execute(
+                parent, "contract-" + level, pin, level, selection=selection
+            )
+            assert result.get("ok") and result["effort"] == level, result
+            assert seen[-1][3] == expected and ":18993" in seen[-1][-1]
         assert parent.reasoning_config["effort"] == "high"
     finally:
         parent.close()
@@ -176,3 +188,51 @@ def test_cancel_watcher_join_is_bounded(monkeypatch, run_with_cancel):
         for watcher in watchers:
             watcher.join(3)
             assert not watcher.is_alive()
+
+
+@pytest.mark.parametrize(
+    "status, requested, expected",
+    [
+        ("interrupted", False, "interrupted"),
+        ("interrupted", True, "cancelled"),
+        ("failed", True, "failed"),
+        ("timeout", False, "timeout"),
+    ],
+)
+def test_native_terminal_cause(run_with_cancel, status, requested, expected):
+    cancel, sent = Event(), Event()
+
+    def run(*a, **kw):
+        if requested:
+            cancel.set()
+            assert sent.wait(2)
+        return {"status": status, "error": "private failure", "summary": "private text"}
+
+    out = run_with_cancel(cancel, run, lambda *a: sent.set())
+    assert not out["ok"] and out.get("code") == expected
+    assert "private" not in str(out)
+
+
+def test_off_requires_explicit_disable_not_a_missing_or_stale_effort():
+    from hermes_constants import parse_reasoning_effort
+
+    route = ("custom:lab", "Qwen4-Demo")
+    pin = "/".join(route)
+    agent = SimpleNamespace(
+        provider="custom",
+        requested_provider="custom:Lab",
+        model=route[1],
+        reasoning_config=parse_reasoning_effort("none"),
+    )
+    assert native.matches(agent, pin, "none", route)
+    agent.reasoning_config["effort"] = "high"
+    assert not native.matches(agent, pin, "high", route)
+    for config in (None, {}, {"enabled": True, "effort": "none"}, "none"):
+        agent.reasoning_config = config
+        assert not native.matches(agent, pin, "none", route)
+    agent.reasoning_config = None
+    assert native.matches(agent, pin, "default", route)
+    agent.reasoning_config = parse_reasoning_effort("xhigh")
+    assert native.matches(agent, pin, "xhigh", route)
+    agent.requested_provider = "custom:other"
+    assert not native.matches(agent, pin, "xhigh", route)

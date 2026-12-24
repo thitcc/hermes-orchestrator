@@ -27,6 +27,16 @@ spacing:
   medium: 10px
   large: 12px
 components:
+  batch-summary:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.accent}"
+    typography: "{typography.label}"
+    height: 32px
+  task-detail:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.secondary}"
+    typography: "{typography.body}"
+    padding: "{spacing.small}"
   catalog-field:
     backgroundColor: "{colors.surface}"
     textColor: "{colors.primary}"
@@ -54,7 +64,7 @@ components:
 
 ## Overview
 
-A direção aprovada é a da rodada 4. O modo desligado é o inicial. A tela de demonstração mostra uma dupla já ativa; não transportar o estado de demonstração para uma conversa real.
+A rodada 4 definiu o controle por conversa. A rodada 5 acrescenta o acompanhamento na barra e o seletor por papel. O modo desligado é o inicial. A tela de demonstração mostra uma dupla já ativa; não transportar o estado de demonstração para uma conversa real.
 
 ## Colors
 
@@ -67,6 +77,8 @@ Herdar a família do Hermes. Texto da dupla a 12 px, menu a 13 px e título a 14
 ## Layout
 
 Controle fixo de 30 px antes do seletor de modelo, sem unificar modelo e esforço. Reservar 36 px somente quando fixo. Menu máximo de 365 px, com margem na janela. No toque, seletores e botão flutuante têm pelo menos 44 px de altura.
+
+O painel `Orchestration` ocupa `composer.top`, dentro da moldura do compositor, abaixo da gaveta nativa e antes do texto. Não cobrir a mensagem nem alterar `Tasks` e `Subagents`. A lista rola de forma independente até 360 px ou 43% da altura visível. Em colunas de até 610 px, quebrar a linha de atividade abaixo do título e limitar a lista a 350 px ou 41% da altura. Reservar alvos de 44 px no toque.
 
 ## Elevation & Depth
 
@@ -84,11 +96,22 @@ Arraste direto, sem inércia, após 4 px. Guardar proporções por conversa. Can
 
 Um único botão nos quatro estados: desligado, fixo destacado, flutuante compacto, flutuante com nomes e esforços. O flutuante oferece o resumo e a opção de restaurar a posição salva. O seletor nativo do Hermes permanece separado.
 
-Na 0.2.0, cada papel mostra o provedor alinhado à direita do título. Agrupar o catálogo por origem, sem confundir assinatura com API. Mostrar o ID do modelo e reservar 100 px para o esforço, com 6 px entre os campos. Preservar a seleção indisponível com aviso, sem substituí-la. Neon é exclusivo de execução e oferece XHigh. Nos demais, seguir os níveis disponíveis ou Default quando não houver ajuste. High é a sugestão inicial.
+Manter provedor, modelo e esforço visíveis para cada papel. Agrupar o catálogo por origem, sem confundir assinatura com API. Mostrar o ID do modelo e reservar 90 px para o esforço (80 px no toque), com 6 px entre os campos. Preservar a seleção indisponível com aviso, sem substituí-la. Neon é exclusivo de execução e oferece XHigh. Nos demais, seguir os níveis disponíveis ou Default quando não houver ajuste. High é a sugestão inicial.
 
-**Max concurrent children** ocupa toda a última linha. Mostrar `Hermes default (N)` com o teto atual, nunca um valor fixo. Oferecer números positivos até esse teto e manter a opção de voltar a herdar. Estados de referência: Desktop com Astra High → Neon High e limite herdado; toque com um modelo local → Neon e limite explícito.
+**Maximum parallel executors** combina o indicador `Hermes default` e um contador entre − e +. Mostrar o teto atual quando herdado, nunca um valor fixo. Oferecer números positivos até esse teto e manter a opção de voltar a herdar. Estados de referência: Desktop com Astra High → Neon High e limite herdado; toque com um modelo local → Neon e limite explícito.
 
 No modo somente comandos, `/orch hide` oculta o botão fixo ou flutuante e fecha o menu sem deixar espaço reservado. Modelo e esforço nativos continuam independentes. `/orch show` restaura o controle da conversa. Visibilidade não altera a dupla nem liga ou desliga a orquestração.
+
+### Supervisão
+
+- **Orchestration:** título destacado com tarefas encerradas/total, duração, contagem em execução e na fila, última atividade observada e avisos. Começar recolhido. Em lotes simultâneos, somar apenas os ativos; nunca somar a lista nativa de subagentes.
+- **Tarefa:** ícone e texto indicam o estado. Uma tarefa na fila não tem sessão nem duração de execução. O detalhe expõe o objetivo, o prompt público completo sob demanda e a ação de copiar. Para um filho confirmado, abrir a visualização da sessão Hermes. Para o Neon, mostrar atividade do CLI. Solicitar confirmação antes de interromper uma tarefa; diferenciar pedido de parada, cancelamento confirmado e interrupção externa.
+- **Fim do lote:** usar `Leader working` apenas se a conversa estiver ocupada e o Hermes confirmar o mesmo identificador de turno com estado `started`. Recolher em `Previous orchestration` quando o turno termina. `Previous tasks` continua sob controle do Hermes, inclusive quando a gaveta está fechada no celular.
+- **Falha de conexão:** ocultar os detalhes e oferecer atualização sem repetir a tarefa. Não estimar porcentagens nem inferir progresso a partir da passagem do tempo.
+
+### Catálogo
+
+A busca filtra por modelo e provedor. Sem filtro, expandir o provedor selecionado e mostrar os favoritos compatíveis acima dos grupos. Sem favoritos utilizáveis, remover a seção e o filtro. As estrelas são de leitura: não alteram o Desktop. Dentro de cada provedor, ordenar por lançamento decrescente, desempatar por nome e deixar modelos sem data por último. Não usar a data de uso. Nunca misturar duas origens de cobrança ou reduzir o ID real para gravar uma escolha.
 
 ## Do's and Don'ts
 

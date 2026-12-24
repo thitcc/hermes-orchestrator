@@ -4,6 +4,9 @@ import json
 import re
 import sqlite3
 from contextlib import closing
+from datetime import date
+
+from hermes_constants import VALID_REASONING_EFFORTS
 
 MODELS = {
     "astra": ("openai-codex", "gpt-6.3-astra"),
@@ -11,6 +14,9 @@ MODELS = {
     "qwen": None,
     "neon": ("antigravity", "gemini-4-neon"),
 }
+LEGACY_EFFORTS = ("low", "medium", "high")
+NEON_EFFORTS = (*LEGACY_EFFORTS, "xhigh")
+NATIVE_EFFORTS = ("none", *VALID_REASONING_EFFORTS)
 ROLES = (("lead", "lead_effort"), ("executor", "effort"))
 DEFAULT = {
     "enabled": False,
@@ -55,6 +61,75 @@ def ceiling():
     return _get_max_concurrent_children()
 
 
+_CATALOG_ERRORS = (
+    ImportError,
+    AttributeError,
+    LookupError,
+    OSError,
+    TypeError,
+    ValueError,
+    RuntimeError,
+)
+
+
+def _release_date(provider, model):
+    try:
+        from agent.model_metadata_http import offline_config
+        from agent.models_dev import get_model_info
+
+        info = get_model_info(
+            provider, model, allow_network=False, config=offline_config()
+        )
+        value = info.release_date
+        if isinstance(value, str) and date.fromisoformat(value).isoformat() == value:
+            return value
+    except _CATALOG_ERRORS:
+        pass  # Optional local metadata must never hide a configured route.
+    return None
+
+
+def _runtime_levels(method, row, model):
+    try:
+        from agent import reasoning_effort
+
+        levels = getattr(reasoning_effort, method)(
+            row["slug"],
+            model,
+            base_url=row.get("api_url") or row.get("base_url"),
+            api_mode=row.get("api_mode"),
+        )
+        if isinstance(levels, (list, tuple)):
+            return levels
+    except _CATALOG_ERRORS:
+        pass
+    return LEGACY_EFFORTS
+
+
+def _efforts(row, model, caps):
+    if caps.get("reasoning") is False:
+        return ["default"]
+    offered = _runtime_levels("offered_effort_levels", row, model)
+    # Intersect with the entry clamp's exact set, never persist a remapped request.
+    supported = _runtime_levels("route_supported_efforts", row, model)
+    declared = caps.get("reasoning_efforts")
+    if declared is not None:
+        if not isinstance(declared, (list, tuple)):
+            return []
+        declared = {s.strip().lower() for s in declared if isinstance(s, str)}
+    # Hermes treats Off as a switch, not a chat-template effort level.
+    return [
+        level
+        for level in NATIVE_EFFORTS
+        if level in offered
+        and level in supported
+        and (
+            caps.get("can_disable_reasoning") is not False
+            if level == "none"
+            else declared is None or level in declared
+        )
+    ]
+
+
 def catalog():
     options = {}
     for row in providers():
@@ -64,7 +139,7 @@ def catalog():
         if (
             not isinstance(slug, str)
             or not re.fullmatch(r"[a-zA-Z0-9._:-]+", slug)
-            or slug in ("auto", "moa", "antigravity", "custom")
+            or slug.casefold() in ("auto", "moa", "antigravity", "custom")
         ):
             continue
         models = row.get("models")
@@ -77,20 +152,18 @@ def catalog():
                 or len(model) > 400
                 or not model.isprintable()
                 or model != model.strip()
-                or model.casefold() in ("auto", "openrouter/auto")
+                or model.casefold() in ("auto", "openrouter/auto", "neon")
                 or re.search(r"gemini[-_ ]4[-_ ]neon", model, re.IGNORECASE)
             ):
                 continue
             caps = (row.get("capabilities") or {}).get(model) or {}
-            if caps.get("tools") is False or caps.get("tool_call") is False:
+            if (
+                not isinstance(caps, dict)
+                or caps.get("tools") is False
+                or caps.get("tool_call") is False
+            ):
                 continue
-            levels = [
-                s
-                for s in ("low", "medium", "high")
-                if not caps.get("reasoning_efforts") or s in caps["reasoning_efforts"]
-            ]
-            if caps.get("reasoning") is False:
-                levels = ["default"]
+            levels = _efforts(row, model, caps)
             if not levels:
                 continue
             options[slug + "/" + model] = {
@@ -98,12 +171,14 @@ def catalog():
                 "model": model,
                 "name": row.get("name") or slug,
                 "efforts": levels,
+                "release_date": _release_date(slug, model),
             }
     options["neon"] = {
         "provider": "antigravity",
         "model": "gemini-4-neon",
         "name": "Antigravity CLI",
-        "efforts": ["low", "medium", "high", "xhigh"],
+        "release_date": None,
+        "efforts": list(NEON_EFFORTS),
     }
     return options
 
@@ -163,8 +238,8 @@ def validate(v):
             raise RouteError(
                 f"Unsupported {role} model. See /orch models (neon is executor only)."
             )
-        extra = "xhigh" if choice == "neon" else "default"
-        if v[dial] not in ("low", "medium", "high", extra):
+        allowed = NEON_EFFORTS if choice == "neon" else ("default", *NATIVE_EFFORTS)
+        if v[dial] not in allowed:
             raise RouteError(
                 f"Unsupported {role} effort. Use a level from /orch models."
             )
@@ -275,9 +350,9 @@ def update(db, sid, version, changes, *, options=None):
                     result[role] = token
         # Legacy readers must not activate another model on downgrade.
         legacy = result
-        if any(result[k] not in MODELS for k in ("lead", "executor")) or "default" in (
-            result["lead_effort"],
-            result["effort"],
+        if any(
+            result[role] not in MODELS or result[dial] not in LEGACY_EFFORTS
+            for role, dial in ROLES
         ):
             legacy = dict(
                 DEFAULT, enabled=False, text=result["text"], pos=result["pos"]

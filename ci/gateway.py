@@ -31,7 +31,7 @@ def query(path, sql):
 
 
 async def control(home, verb, **params):
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(30 if verb == "identify" else 5):
         reader, writer = await asyncio.open_unix_connection(home / "gateway.sock")
         try:
             request = {"protocol": 1, "id": 1, "verb": verb, "params": params}
@@ -122,6 +122,7 @@ async def check(home, work, desc, peer):
         )
         assert conf["enabled"] and conf["effective_children"] == CAP
         assert not (await rpc(settings, session_id=b))["enabled"]
+        turn = {}
         for sid, label in ((a, "A"), (b, "B")):
             result = await rpc(
                 "prompt.submit",
@@ -130,9 +131,10 @@ async def check(home, work, desc, peer):
                 text=f"CI_START_{label}",
             )
             assert result["status"] == "queued"
+            turn[sid] = result["admission_id"]
 
         done_b = (b, "input-B", "terminal", "completed")
-        min_joins = 1 if peer.cancel else 2
+        min_joins = 2 if peer.reconnect else 1
         while True:
             rows = admissions()
             assert not any(
@@ -142,7 +144,64 @@ async def check(home, work, desc, peer):
                 break
             await asyncio.sleep(0.05)
         assert sorted(peer.started) == list(range(CAP))
-        if peer.cancel:
+
+        async def activity(sid=a, **params):
+            return await rpc(
+                "plugin.hermes-orchestrator.activity", session_id=sid, **params
+            )
+
+        async def batch():
+            (row,) = (await activity())["jobs"]
+            assert row["job_id"] == peer.job and row["limit"] == CAP
+            assert all(x not in str(row) for x in (*TASKS, "DATA_", "PROBE_CONTENT"))
+            return row
+
+        assert await activity(b) == {"jobs": []}
+        target = {"job_id": peer.job, "index": 1}
+        for op in ("detail", "stop"):
+            assert "error" in await activity(b, action=op, **target)
+        current = await batch()
+        assert current.get("admission_id") == turn[a], "missing admission"
+        items = current["items"]
+        assert len(items) == len(TASKS)
+        assert items[-1]["state"] == "queued" and items[-1]["elapsed_ms"] == 0
+        assert "subagent_id" not in items[-1] and "child_session_id" not in items[-1]
+        roster = (await rpc("subagent.list", session_id=a))["subagents"]
+        assert len(roster) == CAP
+        for i, row in enumerate(items[:-1]):
+            assert row["index"] == i and row["state"] == "running"
+            (child,) = [r for r in roster if r["subagent_id"] == row["subagent_id"]]
+            assert (
+                child["child_session_id"] == row["child_session_id"]
+                and child["goal"] == TASKS[i]
+            )
+        detail = await activity(action="detail", **target)
+        assert detail["goal"] == detail["prompt"] == TASKS[1]
+        assert any(e["stage"] == "Reading file" for e in detail["events"])
+        assert "PROBE_CONTENT" not in str(detail)
+        sub = detail["subagent_id"]
+        assert sub == items[1]["subagent_id"]
+        live = await rpc("session.transcript", session_id=a, subagent_id=sub)
+        assert (
+            live["available"]
+            and live["running"]
+            and live["child_session_id"] == detail["child_session_id"]
+        )
+        assert any(row["role"] == "tool" for row in live["rows"])
+        foreign = await rpc("session.transcript", session_id=b, subagent_id=sub)
+        assert not foreign["available"] and not foreign["rows"]
+        if peer.one:
+            for idx, state in ((CAP, "cancelled"), (0, "stopping")):
+                reply = await activity(action="stop", job_id=peer.job, index=idx)
+                assert reply["state"] == state
+            interrupt = await rpc(
+                "subagent.interrupt", session_id=a, subagent_id=items[2]["subagent_id"]
+            )
+            assert interrupt["found"]
+            async with asyncio.timeout(8):
+                while (await batch())["completed"] < 3:
+                    await asyncio.sleep(0.1)
+        elif peer.cancel:
             cancel = "cancel " + peer.job
             assert await slash(b, "jobs") == "No recent jobs."
             assert await slash(b, cancel) == "Unknown job."
@@ -151,12 +210,68 @@ async def check(home, work, desc, peer):
         else:
             assert time.monotonic() - peer.start > DEADLINE
             await ws.close()
+            grant = await control(
+                home,
+                "session-ticket",
+                profile_id=str(home),
+                instance_id=desc["instance_id"],
+                purpose="interactive",
+            )
+            ws = await client.ws_connect(
+                origin + "/api/ws",
+                protocols=[
+                    "hermes-gateway-v1",
+                    "hermes-gateway-ticket." + grant["ticket"],
+                ],
+            )
+            resumed = await rpc("session.resume", session_id=a)
+            assert any(
+                p["admission_id"] == turn[a] and p["status"] == "started"
+                for p in resumed["pending"]
+            )
+            assert [r.get("subagent_id") for r in (await batch())["items"]] == [
+                r.get("subagent_id") for r in items
+            ]
         peer.release.set()
         while any(status != "terminal" for _, _, status, _ in admissions()):
             await asyncio.sleep(0.05)
         assert sorted(admissions()) == sorted(
             [(a, "input-A", "terminal", "completed"), done_b]
         )
+        terminal = await batch()
+        assert terminal["completed"] == len(TASKS)
+        states = [r["state"] for r in terminal["items"]]
+        if peer.one:
+            assert states == [
+                "cancelled",
+                "completed",
+                "interrupted",
+                "completed",
+                "completed",
+                "completed",
+                "cancelled",
+            ], states
+        elif peer.cancel:
+            assert states[-1] == "cancelled" and set(states) <= {
+                "cancelled",
+                "completed",
+            }
+        else:
+            assert set(states) == {"completed"}
+        if not peer.cancel:
+            assert (await activity(action="detail", **target))["output"] == "DATA_1"
+            page = await rpc(
+                "session.transcript",
+                session_id=a,
+                subagent_id=sub,
+                cursor=live["next_cursor"],
+            )
+            assert (
+                page["available"]
+                and not page["running"]
+                and "DATA_1" in str(page["rows"])
+            )
+        await ws.close()
         verify(db, home, peer, a, b)
 
 
@@ -169,9 +284,17 @@ def verify(db, home, peer, a, b):
     assert all(r["job_id"] == peer.job for r in results)
     final = results[-1]
     state = "cancelled" if peer.cancel else "complete"
-    assert final["state"] == state and final["ok"] is (not peer.cancel)
+    assert final["state"] == state and final["ok"] is (not peer.cancel and not peer.one)
     assert final["completed"] == len(TASKS)
-    if peer.cancel:
+    if peer.one:
+        assert sorted(peer.started) == list(range(CAP))
+        assert [final["results"][i]["code"] for i in (0, 2, CAP)] == [
+            "cancelled",
+            "interrupted",
+            "cancelled",
+        ]
+        assert all(final["results"][i]["output"] == f"DATA_{i}" for i in (1, 3, 4, 5))
+    elif peer.cancel:
         assert sorted(peer.started) == list(range(CAP))
         assert final["results"][CAP] == {"ok": False, "code": "cancelled"}
     else:
@@ -193,8 +316,10 @@ def verify(db, home, peer, a, b):
 
 
 class Endpoint:
-    def __init__(self, cancel):
-        self.cancel = cancel
+    def __init__(self, scenario):
+        self.cancel = scenario == "cancel"
+        self.one = scenario == "individual"
+        self.reconnect = scenario == "reconnect"
         self.release = asyncio.Event()
         self.started = []
         self.joins = 0
@@ -208,6 +333,11 @@ class Endpoint:
         users = str([m["content"] for m in body["messages"] if m["role"] == "user"])
         for i, task in enumerate(TASKS):
             if task in users:
+                if i == 1:
+                    tools = [m for m in body["messages"] if m["role"] == "tool"]
+                    if not tools:
+                        return {"path": "probe.txt"}
+                    assert "PROBE_CONTENT" in str(tools)
                 self.started.append(i)
                 if i == CAP:
                     assert self.release.is_set() and not self.cancel, (
@@ -217,7 +347,7 @@ class Endpoint:
                 # Keep item zero blocked until the queued item starts. This
                 # forces completion order to differ from submission order.
                 await self.release.wait()
-                if i == 0 and not self.cancel:
+                if i == 0 and self.reconnect:
                     await self.last_started.wait()
                 return f"DATA_{i}"
         if "CI_START_B" in users:
@@ -233,7 +363,7 @@ class Endpoint:
             self.job = receipt["job_id"]
         assert receipt["job_id"] == self.job
         if receipt["state"] in ("running", "stopping"):
-            if not self.release.is_set():
+            if not self.release.is_set() and not self.one:
                 assert receipt["active"] == CAP and receipt["total"] == len(TASKS)
             self.joins += 1
             assert self.joins <= 8
@@ -252,7 +382,10 @@ class Endpoint:
         msg = {"role": "assistant", "content": result}
         reason = "stop"
         if isinstance(result, dict):
-            fn = {"name": "orch_execute", "arguments": json.dumps(result)}
+            fn = {
+                "name": "read_file" if "path" in result else "orch_execute",
+                "arguments": json.dumps(result),
+            }
             call = {"type": "function", "id": f"call_{self.joins}", "function": fn}
             if stream:
                 call["index"] = 0
@@ -327,12 +460,13 @@ def setup(tmp, home, url):
     (home / "config.yaml").write_text(json.dumps(config))
 
 
-async def run(source, tmp, cancel):
+async def run(source, tmp, scenario):
     home, user, work = tmp / "s", tmp / "u", tmp / "w"
     for path in (home, user, work):
         path.mkdir(mode=0o700)
     assert len(os.fsencode(home / "gateway.sock")) <= 100, "Use a shorter TMPDIR"
-    peer = Endpoint(cancel)
+    (work / "probe.txt").write_text("PROBE_CONTENT")
+    peer = Endpoint(scenario)
     app = web.Application()
     app.router.add_post("/v1/chat/completions", peer.respond)
     server = web.AppRunner(app, shutdown_timeout=1)
@@ -399,11 +533,10 @@ if __name__ == "__main__":
         sys.exit("Use an absolute HERMES_SOURCE checkout and Python without -O")
     if (source / ".env").exists():
         sys.exit("Use a disposable Hermes checkout without a .env file")
-    for cancel in (True, False):
+    for label in ("individual", "cancel", "reconnect"):
         start = time.monotonic()
         with tempfile.TemporaryDirectory(prefix="", dir=os.getenv("TMPDIR")) as folder:
-            workers, joins = asyncio.run(run(source, Path(folder).resolve(), cancel))
-        label = "cancel" if cancel else "disconnect"
+            workers, joins = asyncio.run(run(source, Path(folder).resolve(), label))
         elapsed = time.monotonic() - start
         print(
             f"PASS gateway {label}: workers={workers}, joins={joins} ({elapsed:.1f}s)",

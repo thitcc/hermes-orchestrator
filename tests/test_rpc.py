@@ -71,11 +71,11 @@ def test_plugin_rpc(tmp_path, monkeypatch):
             {"user_id": "owner", "capabilities": ["session:read", "session:submit"]},
         )
 
-        async def select(client, sid, **args):
+        async def select(client, sid, method="settings", **args):
             reply = await client.dispatch(
                 {
                     "id": 1,
-                    "method": "plugin.hermes-orchestrator.settings",
+                    "method": "plugin.hermes-orchestrator." + method,
                     "params": {"session_id": sid, **args},
                 }
             )
@@ -83,6 +83,14 @@ def test_plugin_rpc(tmp_path, monkeypatch):
 
         try:
             assert (await select(owner, A))["enabled"] is False
+            assert await select(owner, A, "activity") == {"jobs": []}
+            for who, sid in ((reader, A), (submitter, A), (owner, C)):
+                denied = await select(
+                    who, sid, "activity", action="stop", job_id="x", index=0
+                )
+                assert denied["data"]["reason"] == "permission_denied"
+            assert "error" in await select(owner, None, "activity")
+            assert "error" in await select(owner, A, "activity", session_key=B)
             # Exercise actual discovery, not a mock of either host entry point.
             (entry,) = (
                 p for p in mgr.list_plugins() if p["name"] == "hermes-orchestrator"

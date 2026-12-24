@@ -31,22 +31,29 @@ def reader_denied(session_id, name):
         )
 
 
+def current_effort(agent):
+    config = getattr(agent, "reasoning_config", None)
+    if not isinstance(config, dict):
+        return None
+    if config.get("enabled") is False:
+        return "none"
+    level = config.get("effort")
+    return level if level != "none" else None
+
+
 def matches(agent, choice, effort, route=None):
-    route = route or resolve(choice)
+    route = route or resolve(choice, effort)
     if not route:
         return False
     provider, model = route
     actual = getattr(agent, "provider", None)
-    if actual == "custom":
+    if actual == "custom" and provider.startswith("custom:"):
         actual = getattr(agent, "requested_provider", None)
     return (
         isinstance(actual, str)
         and actual.casefold() == provider.casefold()
         and getattr(agent, "model", None) == model
-        and (
-            effort == "default"
-            or (getattr(agent, "reasoning_config", None) or {}).get("effort") == effort
-        )
+        and (effort == "default" or current_effort(agent) == effort)
     )
 
 
@@ -69,8 +76,47 @@ def admission(parent, count=1):
     return api._oneshot_spawn_budget(parent, count)
 
 
+def _observe(child, progress):
+    # Only wrap this child's own callback. Preserve Hermes' event relay and
+    # batch flush. The runner emits start *after* registering the live child.
+    relay = getattr(child, "tool_progress_callback", None)
+    sub = getattr(child, "_subagent_id", None)
+    sid = getattr(child, "session_id", None)
+
+    def observe(event_type, tool_name=None, *args, **kwargs):
+        try:
+            if event_type == "subagent.start":
+                if all(isinstance(v, str) and v for v in (sub, sid)):
+                    progress("native_identity", (sub, sid))
+            elif event_type in ("tool.started", "delegate.tool_started"):
+                progress(
+                    {"read_file": "native_read", "search_files": "native_search"}.get(
+                        tool_name, "native_tool"
+                    ),
+                    0,
+                )
+            elif event_type in ("tool.completed", "delegate.tool_completed"):
+                progress("native_update", 0)
+        finally:
+            if relay:
+                relay(event_type, tool_name, *args, **kwargs)
+
+    if hasattr(relay, "_flush"):
+        observe._flush = relay._flush
+    child.tool_progress_callback = observe
+    return relay
+
+
 def execute(
-    parent, goal, choice, effort, *, selection=None, cancel=None, readers=False
+    parent,
+    goal,
+    choice,
+    effort,
+    *,
+    selection=None,
+    cancel=None,
+    readers=False,
+    progress=None,
 ):
     from agent.subagents import spawn as api
     from agent.subagents.auto_resume import refuse_waiting_duplicates
@@ -95,7 +141,13 @@ def execute(
         return {"error": "Pending duplicate task."}
     _, ui, transport, record, _ = api._capture_origin()
     with _BUILD:
-        if api.is_spawn_paused() or (cancel and cancel.is_set()):
+        if cancel and cancel.is_set():
+            return {
+                "ok": False,
+                "code": "cancelled",
+                "error": "Cancelled before start.",
+            }
+        if api.is_spawn_paused():
             return {"error": "Worker stopped."}
         children, err = api._build_children(
             tasks,
@@ -113,6 +165,7 @@ def execute(
     ready = False
     ended = Event()
     watcher = None
+    sent = False
     try:
         child = children[0][2]
         if not matches(child, choice, effort, selection) or getattr(
@@ -132,15 +185,24 @@ def execute(
             from agent.subagents.child_run import _signal_child_stop
 
             def watch():
+                nonlocal sent
                 while not ended.wait(0.15):
                     if cancel.is_set() and not ended.is_set():
-                        _signal_child_stop(child, "Orchestrator stopped")
+                        if not getattr(child, "_interrupt_requested", False):
+                            sent = True
+                            _signal_child_stop(child, "Orchestrator stopped")
                         return
 
             if cancel.is_set():
-                return {"error": "Cancelled before start."}
+                return {
+                    "ok": False,
+                    "code": "cancelled",
+                    "error": "Cancelled before start.",
+                }
             watcher = Thread(target=watch, daemon=True)
             watcher.start()
+        if progress is not None:
+            relay = _observe(child, progress)
         ready = True
         out = api._run_single_child(
             0,
@@ -153,6 +215,8 @@ def execute(
         )
     finally:
         ended.set()
+        if ready and progress is not None:
+            child.tool_progress_callback = relay
         if ready and watcher is not None:
             # A host stop already in flight must not block teardown indefinitely.
             watcher.join(timeout=0.25)
@@ -163,9 +227,16 @@ def execute(
         if not ready:
             api._discard_built_children(children, parent)
     if out.get("status") != "completed" or out.get("truncated"):
+        # Only an actual interrupt after our signal acknowledges our stop.
+        code = out.get("status")
+        if code == "interrupted" and sent:
+            code = "cancelled"
+        if code not in ("cancelled", "interrupted", "timeout"):
+            code = "failed"
         return {
             "ok": False,
-            "error": "Worker did not complete. Check artifacts before retrying.",
+            "code": code,
+            "error": f"Worker stopped ({code}). Check artifacts before retrying.",
         }
 
     if (
