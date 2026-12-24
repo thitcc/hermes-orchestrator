@@ -49,7 +49,7 @@ def test_plugin_rpc(tmp_path, monkeypatch):
         mgr = plugins.PluginManager()
         monkeypatch.setattr(plugins, "_plugin_manager", mgr)
         A, B, C = ["local-" + i * 64 for i in "abc"]
-        (tmp_path / "workspace").mkdir()
+        (tmp_path.parent / (tmp_path.name + "-workspace")).mkdir()
         for sid in (A, B, C):
             source = SessionSource(
                 platform=Platform.LOCAL,
@@ -125,7 +125,7 @@ def test_plugin_rpc(tmp_path, monkeypatch):
                     session_key=key,
                     session_id=sid + "-compressed",
                     ui_session_id="new-ui",
-                    cwd=str(tmp_path / "workspace"),
+                    cwd=str(tmp_path.parent / (tmp_path.name + "-workspace")),
                 )
                 try:
                     data = json.loads(
@@ -143,7 +143,10 @@ def test_plugin_rpc(tmp_path, monkeypatch):
                     if sid == A:
                         # Local root + real registry + adapter; deliberately empty CLI search path.
                         with monkeypatch.context() as clean:
-                            clean.setenv("PATH", str(tmp_path / "workspace"))
+                            clean.setenv(
+                                "PATH",
+                                str(tmp_path.parent / (tmp_path.name + "-workspace")),
+                            )
                             clean.setenv("TERMINAL_ENV", "local")
                             parent = SimpleNamespace(
                                 provider="openai-codex",

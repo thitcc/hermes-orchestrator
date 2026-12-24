@@ -11,12 +11,14 @@ HELP = """/orch status · /orch on · /orch off
 /orch <lead> <effort> <executor> <effort> — select and enable
 /orch astra high neon high
 /orch hide · /orch show — Desktop control only
-Models: astra, opus, qwen; neon as executor only.
-Effort: low, medium, high; xhigh for neon only.
+/orch models [query] [page] — provider/model or astra, opus, qwen; neon executor only.
+/orch children <number|default> · /orch jobs · /orch cancel <id>
+/orch clear <id> — allow a repeat after checking artifacts.
+Effort: use listed levels (default for models without a dial).
 Choose the matching chat model and effort in Hermes."""
 
 
-def leader_matches(sid, value):
+def leader_matches(sid, value, details):
     # A slash handler has no client capability for session.model. Never
     # impersonate the user or replace the profile model. This is advisory;
     # native.matches checks the actual agent again before each delegation.
@@ -33,45 +35,93 @@ def leader_matches(sid, value):
         return None
     policy = policy_for_source(authority.runner, live.source)
     config, model = policy.effective(authority, secrets=False)
+    agent = SimpleNamespace(
+        model=model,
+        provider=config["model"]["provider"],
+        reasoning_config=policy.current_reasoning_config(authority.runner, live.route),
+    )
+    details.append(
+        f"{agent.provider}/{agent.model} {(agent.reasoning_config or {}).get('effort', 'default')}"
+    )
     return matches(
-        SimpleNamespace(
-            model=model,
-            provider=config["model"]["provider"],
-            reasoning_config=policy.current_reasoning_config(
-                authority.runner, live.route
-            ),
-        ),
+        agent,
         value["lead"],
         value["lead_effort"],
     )
 
 
+def label(choice):
+    if choice in routes.MODELS:
+        return {"qwen": "Qwen"}.get(choice, choice.title())
+    return choice
+
+
 def describe(sid, value):
     pair = " → ".join(
-        f"{value[m].title()} {value[e].title() if value[e] != 'xhigh' else 'XHigh'}"
-        for m, e in (("lead", "lead_effort"), ("executor", "effort"))
+        f"{label(value[m])} {value[e].title() if value[e] != 'xhigh' else 'XHigh'}"
+        for m, e in [("lead", "lead_effort"), ("executor", "effort")]
     )
+    limit = (
+        f"Hermes default ({value['hermes_children']})"
+        if value["children"] is None
+        else str(value["effective_children"])
+    )
+    if value["children"] and value["effective_children"] != value["children"]:
+        limit += f" (requested {value['children']})"
     note = ""
     if value["enabled"]:
         matched = None
+        details = []
         with suppress(Exception):
-            matched = leader_matches(sid, value)
+            matched = leader_matches(sid, value, details)
         if not matched:
             why = "Delegation paused" if matched is False else "Leader unverified"
-            note = f"\n{why}. Select {value['lead'].title()} {value['lead_effort'].title()} in Hermes for this chat."
-    return f"Orchestrator {'ON' if value['enabled'] else 'OFF'} · {pair} · Desktop {'hidden' if value['hidden'] else 'visible'}{note}"
+            actual = f" Current: {details[0]}." if details else ""
+            note = f"\n{why}.{actual} Select {label(value['lead'])} {value['lead_effort'].title()} manually in Hermes for this chat."
+    pins = [
+        "/".join(routes.MODELS[v]) if routes.MODELS.get(v) else v
+        for v in (value["lead"], value["executor"])
+    ]
+    return f"Orchestrator {'ON' if value['enabled'] else 'OFF'} · {pair} · Desktop {'hidden' if value['hidden'] else 'visible'}\n{' → '.join(pins)}\nMax concurrent children: {limit}{note}"
+
+
+def models(parts):
+    page = (
+        int(parts.pop()) if parts and parts[-1].isascii() and parts[-1].isdigit() else 1
+    )
+    term = " ".join(parts).casefold()
+    rows = [
+        f"{k} · {v['name']} · {', '.join(v['efforts'])}"
+        for k, v in routes.catalog().items()
+        if term in (k + " " + v["name"]).casefold()
+    ]
+    if not rows:
+        return "No matching models."
+    pages = (len(rows) + 5) // 6
+    if not 1 <= page <= pages:
+        return f"Use page 1–{pages}."
+    return f"Models {page}/{pages} · /orch models [query] [page]\n" + "\n".join(
+        rows[(page - 1) * 6 : page * 6]
+    )
 
 
 def parse(raw):
     if (
         not isinstance(raw, str)
-        or not raw.isascii()
-        or len(raw) > 100
+        or not raw.isprintable()
+        or len(raw) > 1400
         or "\n" in raw
         or "\r" in raw
     ):
         raise ValueError
-    match raw.lower().split():
+    tokens = [x if "/" in x else x.lower() for x in raw.split()]
+    match tokens:
+        case ["children", "default"]:
+            return {"children": None}
+        case ["children", n] if (
+            n.isascii() and n.isdigit() and 1 <= int(n) <= routes.ceiling()
+        ):
+            return {"children": int(n)}
         case [] | ["status"]:
             return {}
         case ["hide"]:
@@ -112,7 +162,7 @@ def idle_chat(sid, key):
     )
 
 
-def register(ctx, db, current):
+def register(ctx, db, current, pool=None):
     def orch(raw, *, source=None, session_key=None, platform=None):
         sid = current()
         if (
@@ -124,6 +174,31 @@ def register(ctx, db, current):
             return "A bound local Hermes chat is required."
         if isinstance(raw, str) and raw.strip().lower() == "help":
             return HELP
+        if isinstance(raw, str) and raw.isprintable() and len(raw) <= 1400:
+            parts = raw.split()
+            if parts and parts[0].lower() == "models":
+                try:
+                    return models(parts[1:])
+                except (LookupError, RuntimeError, ValueError, TypeError, OSError):
+                    return "Catalog unavailable."
+            if pool and parts == ["jobs"]:
+                return (
+                    "\n".join(
+                        f"{j['job_id']} · {j['state']} · {j.get('completed', '–')}/{j.get('total', '–')}"
+                        for j in pool.recent(sid)
+                    )
+                    or "No recent jobs."
+                )
+            if pool and len(parts) == 2 and parts[0] in ("cancel", "clear"):
+                if parts[0] == "cancel":
+                    return pool.cancel(sid, parts[1]).get("state", "Unknown job.")
+                if not idle_chat(sid, session_key):
+                    return "Chat busy."
+                return (
+                    "Receipt cleared."
+                    if pool.clear(sid, parts[1])
+                    else "Unknown or active job."
+                )
         try:
             changes = parse(raw)
         except ValueError:
@@ -135,7 +210,7 @@ def register(ctx, db, current):
             if changes.get("enabled"):
                 pair = before | changes
                 if not all(routes.resolve(pair[key]) for key in ("lead", "executor")):
-                    return "Configure exactly one Qwen 4 route first. No changes."
+                    return "Unavailable or ambiguous route (Qwen needs one match). Check /orch models. No changes."
             if not idle_chat(sid, session_key):
                 return "Chat busy or unavailable. Retry /orch when idle."
             saved = routes.update(db, sid, before["version"], changes)
@@ -154,6 +229,6 @@ def register(ctx, db, current):
         "orch",
         orch,
         description="Control orchestration for this chat",
-        args_hint="[status|on|off|hide|show|help|lead effort executor effort]",
+        args_hint="[status|on|off|models|children|jobs|cancel|clear|hide|show|help|lead effort executor effort]",
         argument_mode="text",
     )
