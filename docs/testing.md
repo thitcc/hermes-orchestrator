@@ -12,7 +12,7 @@ git -C "$source_tree" archive a6a705983d77be85fa50121eb5f7768f4f6c321d apps/desk
 python -m pip install --target "$lab/testlibs" pytest==9.2.0
 npm ci --prefix tests/ui --ignore-scripts
 export HOME="$lab/home" TMPDIR="$lab" HERMES_HOME="$lab/home/.hermes" HERMES_RUNTIME_DIR="$lab/run" CI=1
-export PYTHONPATH="$lab/testlibs:$project" PYTHONDONTWRITEBYTECODE=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
+export PYTHONPATH="$lab/testlibs:$project:$source_tree" PYTHONDONTWRITEBYTECODE=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
 python -m pytest -p no:cacheprovider --tb=short -q tests
 python tests/ui/prepare.py "$lab/client"
 (cd "$lab/client" && pnpm --filter './apps/desktop...' install --frozen-lockfile --ignore-scripts --reporter=silent)
@@ -36,6 +36,15 @@ Sem `HO_NATIVE` roda apenas o cenário leve, sem a cópia do Desktop. Os testes 
 O teste `test_commands.py` exercita o handler registrado, com sessão vinculada e autoridade de teste. `test_rpc.py` verifica as recusas de `slash.exec` e `command.dispatch` para outra identidade e para clientes sem `session:control`. A fixture do compositor injeta o evento `plugin.hermes-orchestrator.changed` após gravar a preferência. A largura compacta não equivale ao aplicativo Mobile.
 
 Para conferir a integração, use um gateway descartável com o plugin habilitado e duas conversas. Envie `/orch status`, `/orch astra high neon high` e `/orch hide` na primeira. Confira a resposta do comando, sem turno de modelo. A segunda deve continuar desligada e visível. Restaure com `/orch show`. Tente `/orch neon low astra high`: o comando deve exibir o uso e preservar a seleção. Confira `/orch off` e `/orch on` depois de reconectar. Teste o encaminhamento separadamente em cada cliente.
+
+## Supervisão e compatibilidade
+
+Para 1.1.0 use um checkout descartável da tag `v1.1.0` em `source_tree` e substitua o SHA do `git archive` por `064c0c9df2d1df27a813b5978bcd11fd757dcb2d`. Não misture o core de uma versão com os testes da outra. Confira `/orch models` e escolha rotas existentes no perfil descartável: o atalho Astra só funciona quando configurado.
+
+1. Em um gateway de teste, configure um provedor local de fixture com nome de exibição diferente do slug. Selecione o ID exato nos dois papéis. Faça o líder enviar três tarefas distintas com `/orch children 2` e bloqueie a resposta das duas primeiras. Confira que a terceira não iniciou e outra conversa ainda responde.
+2. Aguarde duas respostas `running` com o mesmo ID. Desconecte o cliente, libere as tarefas e confira três execuções, ordem de entrada e uma única resposta final na conversa correta. Não habilite injeção de mensagens. Repita cancelando antes de liberar a fila. Teste também a recusa de uma ferramenta de escrita em lote nativo.
+3. Em um projeto descartável, teste Neon em revisão e em edição. Confira os arquivos antes e depois e valide uma execução acima do prazo da ferramenta. Distinguir uma CLI de teste de uma tarefa com inferência real. Exercite também a falta de permissão, saída inválida e inatividade.
+4. Abra preferências de 0.1.4 com a nova versão, confirme visibilidade e limite herdado, depois reverta e retorne. Uma rota sem representação antiga não pode ativar outro provedor. Um recibo incerto não deve relançar o trabalho.
 
 ## Instalação e manutenção
 
