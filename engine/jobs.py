@@ -210,7 +210,9 @@ class Supervisor:
                 b.cursor = len(b.results)
                 self._finish(jid, b)
                 self._schedule()
-            return self.get(chat, jid, 0)
+            # Cancellation is a control operation, never a result retrieval path.
+            receipt = self.get(chat, jid, 0)
+            return {k: receipt[k] for k in ("job_id", "state", "error") if k in receipt}
 
     def recent(self, chat):
         with closing(sqlite3.connect(self.path)) as con:

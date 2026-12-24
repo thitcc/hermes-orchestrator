@@ -1,6 +1,6 @@
 # Antigravity: executor Neon
 
-`engine.antigravity.execute(*, goal: str, workdir: str, effort: str, timeout: int | None = None, read_only: bool = False, cancel=None, progress=None) -> dict`
+`engine.antigravity.execute(*, goal: str, workdir: str, effort: str, timeout: int | None = None, read_only: bool = False, required_files: list[str] | None = None, cancel=None, progress=None) -> dict`
 
 O plugin entrega **uma tarefa completa** ao agente oficial, que decide como usar as próprias ferramentas. Não registra um provedor de chat, não simula uma API de mensagens e não reaproveita tokens. Os termos permitem a CLI sem modificações como subagente, não como proxy de inferência nem para compartilhar contas.[1][2]
 
@@ -13,9 +13,19 @@ O plugin entrega **uma tarefa completa** ao agente oficial, que decide como usar
 - `timeout`: por padrão `None`, sem prazo absoluto de execução. O argumento opcional do adaptador aceita de 1 a 3600 segundos. O tempo gasto em autenticação e catálogo é descontado antes de passar o restante à CLI com margem de saída. Em ambas as modalidades, os limites sem progresso são 30 s para login, 60 s para catálogo, 120 s para início, 1800 s para execução e 30 s para saída. Linux/POSIX, apenas biblioteca padrão no adaptador.
 - `cancel` sinaliza a interrupção; `progress` recebe etapa e contagem de atualizações, nunca o conteúdo das ferramentas.
 
-Retorna um dicionário JSON. Em sucesso, `ok=True`, `output` contém somente a resposta final, `error=""`, `model` contém o identificador completo confirmado em `init`, `effort` é o nível codificado nele, `diagnostics` indica se a tarefa escreveu em stderr e `warning` recomenda conferência nesse caso. Em falha, `ok=False`, `output=""`, `error` é uma mensagem local e `code` identifica o motivo: `invalid_goal`, `invalid_workdir`, `invalid_effort`, `invalid_timeout`, `invalid_read_only`, `permission_denied`, `cli_missing`, `auth`, `model_unavailable`, `route_mismatch`, `invalid_output`, `cli_error`, `task_failed`, `output_limit`, `tool_error`, `cancelled` ou `timeout`. A tarefa nunca é reenviada. Não há substituição de modelo.
+Retorna um dicionário JSON. Em sucesso, `ok=True`, `output` contém somente a resposta final, `error=""`, `model` contém o identificador completo confirmado em `init`, `effort` é o nível codificado nele, `diagnostics` indica se a tarefa escreveu em stderr e `warning` recomenda conferência nesse caso. Em falha, `ok=False`, `output=""`, `error` é uma mensagem local e `code` identifica o motivo: `invalid_goal`, `invalid_review`, `review_required`, `invalid_workdir`, `invalid_effort`, `invalid_timeout`, `invalid_read_only`, `permission_denied`, `cli_missing`, `auth`, `model_unavailable`, `route_mismatch`, `invalid_output`, `cli_error`, `task_failed`, `output_limit`, `tool_error`, `cancelled` ou `timeout`. A tarefa nunca é reenviada. Não há substituição de modelo.
 
-Em `permission_denied`, a CLI registrou `denied_actions` não vazio. A resposta parcial é descartada mesmo com `SUCCESS` e saída zero. O erro informa a quantidade de recusas e nomes de ferramentas conhecidos, nunca os argumentos. Uma ferramenta identificada com estado `ERROR` gera `tool_error` mesmo se a CLI declarar sucesso. Uma resposta vazia sem essas evidências continua sendo `invalid_output`.
+Em `permission_denied`, a CLI registrou `denied_actions` não vazio. A resposta parcial é descartada mesmo com `SUCCESS` e saída zero. O erro informa a quantidade de recusas e nomes de ferramentas conhecidos, nunca os argumentos. Erros de escrita, comandos, leituras obrigatórias ou ferramentas desconhecidas continuam bloqueando a resposta. A exceção é restrita à revisão somente leitura e não se aplica a edições.
+
+### Leituras exploratórias
+
+`orch_execute` aceita `required_files` como uma lista por tarefa, inclusive para `goal`. Cada chamada do adaptador recebe apenas a sua lista de 1–32 arquivos relativos ao projeto (até 512 caracteres cada). Isso não amplia permissões. O supervisor considera esses alvos na identidade do trabalho sem mudar a identidade de requisições antigas sem o campo.
+
+- Exigir rota confirmada, código de saída zero, `SUCCESS`, nenhuma recusa e resposta não vazia. Usar somente o fluxo `stream-json` do processo. Não abrir o banco de conversas da CLI.
+- Em `read_only`, observar `read_file` pelo `tool_info.name` e `parameters.Path` no projeto. Contar apenas erros `TOOL_ERROR` conhecidos (`file does not exist` ou `path is a directory, not a file`) fora dos alvos obrigatórios. O campo `read_diagnostics` traz apenas a categoria, `recoverable`, a contagem de erros exploratórios e a de alvos não confirmados. Nenhuma mensagem, argumento ou caminho bruto da ferramenta entra no diagnóstico. O texto do executor permanece não confiável.
+- Se todos os alvos declarados registraram `DONE`, preservar a resposta com `ok: true`, `status: completed_with_warnings`, `read_errors` e `warning` quando houver essas falhas adicionais. A leitura não garante a qualidade da sugestão.
+- Se faltou confirmação de algum alvo ou houve falha exploratória sem alvos declarados, `review_required` conserva a resposta candidata em `review`, com `ok: false` e `output` vazio. Uma falha explícita no alvo ou apenas leituras malsucedidas dão `tool_error` sem resposta candidata.
+- Um quadro inválido nunca resulta em sucesso. Por até 500 ms após a primeira corrupção, drenar eventos e stderr em busca de divergência de rota, recusa ou saída não zero antes de classificar `invalid_output`. Cancelamento e prazos do supervisor continuam valendo.
 
 Em `timeout`, `stage` distingue autenticação (`login`), catálogo (`catalog`), espera pelo primeiro evento (`init`), execução (`execution`) e espera pela saída do processo (`exit`). `step_updates` conta eventos, não tarefas concluídas. Antes de repetir a tarefa, confira possíveis efeitos parciais.
 

@@ -1,4 +1,7 @@
+import json
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 
 import pytest
 
@@ -55,6 +58,23 @@ def test_route(tmp_path):
     assert snap["executor"] == "astra" and r.read(db, a)["executor"] == "opus"
 
 
+def test_inventory_and_limits_do_not_block_other_writers(tmp_path, monkeypatch):
+    from engine import routes as r
+
+    db = tmp_path / "prefs"
+    inventory = r.providers()
+
+    def unlocked(value):
+        with closing(sqlite3.connect(db, timeout=0)) as other:
+            other.execute("BEGIN IMMEDIATE")
+        return value
+
+    monkeypatch.setattr(r, "providers", lambda: unlocked(inventory))
+    monkeypatch.setattr(r, "ceiling", lambda: unlocked(4))
+    saved = r.update(db, "a", 0, {"enabled": True, "children": 2})
+    assert saved["enabled"] and saved["effective_children"] == 2
+
+
 def test_catalog_and_pinned_preferences(tmp_path, monkeypatch):
     from engine import routes as r
 
@@ -89,11 +109,8 @@ def test_catalog_and_pinned_preferences(tmp_path, monkeypatch):
         r.update(db, "a", 2, {"lead": "unknown/Model"})
 
 
-def test_unpinned_legacy_route_requires_confirmation(tmp_path):
-    import json
-    import sqlite3
-    from contextlib import closing
-
+@pytest.mark.parametrize("role,dial", [("lead", "lead_effort"), ("executor", "effort")])
+def test_unpinned_legacy_route_requires_confirmation(tmp_path, role, dial):
     from engine import routes as r
 
     db = tmp_path / "legacy"
@@ -103,11 +120,20 @@ def test_unpinned_legacy_route_requires_confirmation(tmp_path):
         )
         con.execute(
             "INSERT INTO preferences VALUES(?,?,?)",
-            ("a", 1, json.dumps(dict(r.DEFAULT, enabled=True, executor="qwen"))),
+            ("a", 1, json.dumps(r.DEFAULT | {"enabled": True, role: "qwen"})),
         )
     assert not r.read(db, "a")["enabled"]
-    again = r.update(db, "a", 1, {"enabled": True})
-    assert again["enabled"] and again["executor"] == "custom:studio/Qwen4-Demo"
+    before = r.update(db, "a", 1, {"enabled": False, "hidden": True})
+    assert before[role] == "qwen" and not before["enabled"]
+    for changes in ({"enabled": True}, {dial: "low"}, {role: "qwen", "enabled": True}):
+        with pytest.raises(ValueError, match="provider/model"):
+            r.update(db, "a", 2, changes)
+        assert r.read(db, "a") == before
+    pin = "custom:studio/Qwen4-Demo"
+    selected = r.update(db, "a", 2, {role: pin, dial: "low"})
+    assert not selected["enabled"] and selected[role] == pin
+    again = r.update(db, "a", 3, {"enabled": True})
+    assert again["enabled"] and again[role] == pin and again[dial] == "low"
     with closing(sqlite3.connect(db)) as con:
         assert not json.loads(
             con.execute("SELECT prefs FROM preferences").fetchone()[0]

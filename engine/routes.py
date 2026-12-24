@@ -11,6 +11,7 @@ MODELS = {
     "qwen": None,
     "neon": ("antigravity", "gemini-4-neon"),
 }
+ROLES = (("lead", "lead_effort"), ("executor", "effort"))
 DEFAULT = {
     "enabled": False,
     "lead": "astra",
@@ -21,6 +22,14 @@ DEFAULT = {
     "text": True,
     "pos": None,
 }
+
+
+class SettingsConflict(ValueError):
+    """The settings version changed before the update."""
+
+
+class RouteError(ValueError):
+    """A route selection error safe to show to the user."""
 
 
 def providers():
@@ -122,8 +131,9 @@ def resolve(choice, effort=None, options=None):
     return item["provider"], item["model"]
 
 
-def snapshot(v, ver, hidden, children):
-    cap = ceiling()
+def snapshot(v, ver, hidden, children, cap=None):
+    if cap is None:
+        cap = ceiling()
     return dict(
         v,
         version=ver,
@@ -140,23 +150,24 @@ def validate(v):
     for k in ("enabled", "text", "floating"):
         if type(v[k]) is not bool:
             raise ValueError(k)
-    for k in ("lead", "executor"):
+    for role, dial in ROLES:
+        choice = v[role]
         if (
-            not isinstance(v[k], str)
+            not isinstance(choice, str)
             or (
-                v[k] not in MODELS
-                and ("/" not in v[k] or len(v[k]) > 640 or not v[k].isprintable())
+                choice not in MODELS
+                and ("/" not in choice or len(choice) > 640 or not choice.isprintable())
             )
-            or (k == "lead" and v[k] == "neon")
+            or (role == "lead" and choice == "neon")
         ):
-            raise ValueError(k)
-    for k in ("effort", "lead_effort"):
-        if k == "effort" and v["executor"] == "neon" and v[k] == "xhigh":
-            continue
-        if v[k] == "default" and v["executor" if k == "effort" else "lead"] != "neon":
-            continue
-        if v[k] not in ("low", "medium", "high"):
-            raise ValueError(k)
+            raise RouteError(
+                f"Unsupported {role} model. See /orch models (neon is executor only)."
+            )
+        extra = "xhigh" if choice == "neon" else "default"
+        if v[dial] not in ("low", "medium", "high", extra):
+            raise RouteError(
+                f"Unsupported {role} effort. Use a level from /orch models."
+            )
     p = v["pos"]
     if p is not None and not (
         isinstance(p, list)
@@ -200,23 +211,30 @@ def read(db, sid):
         return snapshot(v, ver, hidden, children)
 
 
-def update(db, sid, version, changes):
+def update(db, sid, version, changes, *, options=None):
     if not isinstance(changes, dict) or not changes:
         raise ValueError("changes required")
+    changes = changes.copy()
+    check_routes = changes.get("enabled") or any(
+        role in changes or dial in changes for role, dial in ROLES
+    )
+    # Fetch host configuration before taking the SQLite writer lock. The
+    # stored roles, version and resulting pair are still checked under lock.
+    if check_routes and options is None:
+        options = catalog()
+    cap = ceiling()
     with closing(sqlite3.connect(db)) as con, con:
         con.execute("BEGIN IMMEDIATE")
         ver, v, hidden, children = load(con, sid)
         if type(version) is not int or ver != version:
-            raise ValueError("conflict: reopen settings")
-        changes = changes.copy()
+            raise SettingsConflict("conflict: reopen settings")
         if "children" in changes:
             children = changes.pop("children")
             if children is not None and (
-                type(children) is not int or not 1 <= children <= ceiling()
+                type(children) is not int or not 1 <= children <= cap
             ):
                 raise ValueError("children")
         if "hidden" in changes:
-            changes = changes.copy()
             hidden = changes.pop("hidden")
             if type(hidden) is not bool:
                 raise ValueError("hidden")
@@ -227,22 +245,32 @@ def update(db, sid, version, changes):
             else:
                 con.execute("DELETE FROM hidden_controls WHERE id=?", (sid,))
         result = validate(v | changes)
-        if changes.get("enabled") or set(changes) & {
-            "lead",
-            "executor",
-            "lead_effort",
-            "effort",
-        }:
-            options = catalog()
-            for role, dial in [("lead", "lead_effort"), ("executor", "effort")]:
-                if not result["enabled"] and not {role, dial} & set(changes):
-                    continue
-                token = key(result[role], options)
+        if check_routes:
+            for role, dial in ROLES:
                 if (
-                    token not in options
-                    or result[dial] not in options[token]["efforts"]
+                    not result["enabled"]
+                    and role not in changes
+                    and dial not in changes
                 ):
-                    raise ValueError("Unavailable model or effort. Use /orch models.")
+                    continue
+                if v[role] == result[role] == "qwen":
+                    raise RouteError(
+                        f"Legacy Qwen {role}: select an exact provider/model from /orch models qwen."
+                    )
+                token = key(result[role], options)
+                if token is None:
+                    raise RouteError(
+                        "Qwen unavailable or ambiguous. Choose an exact provider/model from /orch models qwen."
+                    )
+                if token not in options:
+                    raise RouteError(
+                        f"Unavailable {role} model. Choose a provider/model from /orch models."
+                    )
+                levels = options[token]["efforts"]
+                if result[dial] not in levels:
+                    raise RouteError(
+                        f"Unsupported {role} effort. Use {', '.join(levels)}. See /orch models."
+                    )
                 if result[role] == "qwen":
                     result[role] = token
         # Legacy readers must not activate another model on downgrade.
@@ -262,4 +290,4 @@ def update(db, sid, version, changes):
             "INSERT OR REPLACE INTO policy VALUES(?,?,?,?)",
             (sid, ver + 1, json.dumps(result, allow_nan=False), children),
         )
-        return snapshot(result, ver + 1, hidden, children)
+        return snapshot(result, ver + 1, hidden, children, cap)

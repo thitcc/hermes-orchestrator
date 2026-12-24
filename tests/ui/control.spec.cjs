@@ -181,4 +181,36 @@ test("one control; scoped settings, drag and refusal", async ({
   await flip("Enable for this chat");
   await expect(btn).toHaveAttribute("aria-pressed", "false");
   await expect(btn).toHaveCount(1);
+
+  // Seed the pre-catalog settings shape, without a provider or a policy row.
+  execFileSync(
+    "python",
+    [
+      "-c",
+      `import json, os, sqlite3
+from engine.routes import DEFAULT
+with sqlite3.connect(os.path.join(os.environ['HERMES_HOME'], 'orchestrator', 'preferences.sqlite3')) as con:
+    con.execute('INSERT INTO preferences VALUES(?,?,?)', ('local-legacy', 1, json.dumps(dict(DEFAULT, lead='qwen', enabled=True))))`,
+    ],
+    { env },
+  );
+  deny = false;
+  const prior = picks.length;
+  await open("local-legacy");
+  await tap();
+  const legacy = page.getByLabel("Orchestrator model");
+  await expect(legacy.locator("option:checked")).toHaveText(
+    "Unavailable: qwen",
+  );
+  await flip("Enable for this chat");
+  await expect(page.getByRole("alert")).toBeVisible();
+  await stable();
+  expect(picks.length).toBe(prior);
+  await legacy.selectOption("custom:studio/Qwen4-Demo");
+  await expect(legacy).toBeHidden();
+  await stable();
+  expect(picks.length).toBe(prior);
+  await flip("Enable for this chat");
+  await expect(btn).toHaveAttribute("aria-pressed", "true");
+  expect(picks.at(-1).payload.provider).toBe("custom:studio");
 });

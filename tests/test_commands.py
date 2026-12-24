@@ -1,3 +1,6 @@
+import json
+import sqlite3
+from contextlib import closing
 from types import SimpleNamespace as NS
 
 import pytest
@@ -108,10 +111,6 @@ def test_never_infer_or_accept_overrides(chat, idle):
 
 
 def test_hidden_is_independent_and_backward_compatible(chat, idle):
-    import json
-    import sqlite3
-    from contextlib import closing
-
     call, db, events = chat
     old = routes.update(
         db,
@@ -135,28 +134,98 @@ def test_hidden_is_independent_and_backward_compatible(chat, idle):
     assert routes.read(db, "local-a")["pos"] == [0.6, 0.4]
 
 
-def test_route_validation_and_conflict(chat, idle, monkeypatch):
-    call, _db, events = chat
-    monkeypatch.setattr(
-        routes,
-        "resolve",
-        lambda model: None if model == "qwen" else routes.MODELS[model],
-    )
-    assert "Qwen" in call("qwen low neon high") and not events
-    monkeypatch.setattr(
-        routes,
-        "resolve",
-        lambda model: (
-            ("custom:test", "qwen4") if model == "qwen" else routes.MODELS[model]
-        ),
-    )
-    assert "custom:studio/Qwen4-Demo Low" in call("qwen low neon xhigh")
+def test_legacy_qwen_needs_exact_choice_even_with_one_match(chat, idle):
+    call, db, events = chat
+    call("status")
+    with closing(sqlite3.connect(db)) as con, con:
+        con.execute(
+            "INSERT INTO preferences VALUES(?,?,?)",
+            ("local-a", 1, json.dumps(dict(routes.DEFAULT, lead="qwen", enabled=True))),
+        )
+    for command in ("on", "qwen low neon high"):
+        reply = call(command)
+        assert "provider/model" in reply and "/orch models qwen" in reply
+        assert not events and routes.read(db, "local-a")["version"] == 1
+    assert "OFF" in call("off")
+    assert "ON" in call("custom:studio/Qwen4-Demo low neon high")
+    assert routes.read(db, "local-a")["lead"] == "custom:studio/Qwen4-Demo"
+    assert len(events) == 1
 
-    def stale(*args):
-        raise ValueError("conflict")
 
-    monkeypatch.setattr(routes, "update", stale)
-    assert "retry" in call("off") and len(events) == 1
+def test_qwen_alias_requires_one_match(chat, idle, monkeypatch):
+    call, db, events = chat
+    data = routes.providers()
+    data.append({"slug": "custom:other", "models": ["qwen4"]})
+    monkeypatch.setattr(routes, "providers", lambda: data)
+    ambiguous = call("qwen low neon high")
+    assert "ambiguous" in ambiguous and "provider/model" in ambiguous
+    assert not events and routes.read(db, "local-a")["version"] == 0
+    data.pop()
+    assert "custom:studio/Qwen4-Demo Low" in call("qwen low neon high")
+    assert len(events) == 1
+
+
+def test_unavailable_model_or_effort(chat, idle, monkeypatch):
+    call, db, events = chat
+    data = [
+        {
+            "slug": "custom:studio",
+            "models": ["Qwen4-Demo"],
+            "capabilities": {"Qwen4-Demo": {"reasoning_efforts": ["low"]}},
+        },
+    ]
+    monkeypatch.setattr(routes, "providers", lambda: data)
+    for command, issue in (
+        ("missing/model low neon high", "model"),
+        ("unknown low neon high", "model"),
+        ("qwen xhigh neon high", "effort"),
+        ("qwen high neon high", "effort"),
+        ("qwen low custom:studio/Qwen4-Demo default", "effort"),
+    ):
+        reply = call(command)
+        assert issue in reply and "/orch models" in reply and "No changes" in reply
+        assert "Invalid command" not in reply
+        assert not events and routes.read(db, "local-a")["version"] == 0
+    assert "custom:studio/Qwen4-Demo Low" in call("qwen low neon high")
+    assert len(events) == 1
+
+
+def test_catalog_failure_is_not_a_conflict_and_does_not_block_off(
+    chat, idle, monkeypatch
+):
+    call, db, events = chat
+    assert "ON" in call("on")
+
+    def unavailable():
+        raise ValueError("internal detail")
+
+    monkeypatch.setattr(routes, "providers", unavailable)
+    reply = call("qwen low neon high")
+    assert "Catalog unavailable" in reply and "internal detail" not in reply
+    assert routes.read(db, "local-a")["version"] == 1
+    assert "OFF" in call("off") and len(events) == 2
+
+
+def test_broken_settings_are_not_a_version_conflict(chat, idle):
+    call, db, events = chat
+    call("status")
+    with closing(sqlite3.connect(db)) as con, con:
+        con.execute("INSERT INTO preferences VALUES(?,?,?)", ("local-a", 1, "{}"))
+    assert "Settings unavailable" in call("on") and not events
+
+
+def test_route_conflict(chat, idle):
+    call, db, events = chat
+
+    def concurrent_edit(ref):
+        routes.update(db, "local-a", 0, {"hidden": True})
+        return NS(execution_state="idle")
+
+    idle._handle = concurrent_edit
+    reply = call("on")
+    assert "retry" in reply and "/orch status" in reply and not events
+    saved = routes.read(db, "local-a")
+    assert saved["hidden"] and not saved["enabled"]
 
 
 def test_distinguish_saved_pair_from_native_model(chat, idle, monkeypatch):
@@ -172,11 +241,21 @@ def test_distinguish_saved_pair_from_native_model(chat, idle, monkeypatch):
         current_reasoning_config=lambda *a: {"effort": "low"},
     )
     monkeypatch.setattr(session_policy, "policy_for_source", lambda *a: policy)
+    inventory = routes.providers()
+    reads = []
+
+    def providers():
+        reads.append(True)
+        return inventory
+
+    monkeypatch.setattr(routes, "providers", providers)
     assert "paused" in call("on")
+    assert len(reads) == 1
     assert "paused" not in call("astra low neon xhigh")
     assert "paused" in call("opus low astra high")
     assert len(events) == 3
     assert "paused" not in call("off")
+    assert len(reads) == 3
 
 
 def test_children_and_catalog(chat, idle, monkeypatch):

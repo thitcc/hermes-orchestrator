@@ -2,7 +2,7 @@
 
 Choose who plans the work and who executes it in each Hermes chat. The orchestrator stays in Hermes, delegates a complete task, then checks the result. For example, use a local Qwen 4 model to lead and Gemini 4 Neon to implement a change.
 
-**Experimental · 0.2.0** — Independent plugin. Tested against Hermes Agent 1.0.8 and 1.1.0 with a Linux backend. Not an official catalog entry.
+**Experimental · 0.2.1** — Independent plugin. Tested against Hermes Agent 1.0.8 and 1.1.0 with a Linux backend. Not an official catalog entry.
 
 ## Install from Git
 
@@ -59,7 +59,7 @@ Use the exact `provider/model` from the list, preserving case, or a shortcut bel
 
 Commands require a connected client that forwards plugin slash commands to the gateway. Start with `/orch status` and expect `Orchestrator OFF` in a fresh chat. If the app treats this as a prompt or reports an unknown command, stop: that is not a plugin response. On Hermes Mobile, use commands and select the lead manually. The Desktop extension does not add a Mobile icon.
 
-Use matching 0.2.0 agent and Desktop components. If another device changed the settings while disconnected, refocus or reopen the chat. Don't disable the whole plugin to hide its icon.
+The 0.2.1 patch is agent-only: the 0.2.0 Desktop UI is unchanged. On Hermes Desktop 1.1.0, separate installations can show two cards: `User` is the agent and `Disk` is the local Desktop UI. Keep both for graphical controls. The host groups a unified install by package metadata, not by display name. If another device changed the settings while disconnected, refocus or reopen the chat. Don't disable the whole plugin to hide its icon.
 
 ![Desktop composer with only native controls after hiding the Orchestrator](docs/command-only.png)
 
@@ -71,6 +71,14 @@ Use matching 0.2.0 agent and Desktop components. If another device changed the s
 4. Optionally turn on **Float control** to drag the same button away from the composer. Only the floating button can show names and effort. Use **Reset position** to bring it back.
 
 For Neon reviews, provide relative paths when possible. The leader should call `orch_execute` with `read_only: true`. This requests CLI restrictions for this task only, not OS-level isolation. A denied action fails the task even when the CLI exits successfully.
+
+For named Neon review targets the leader can pass `required_files` alongside `read_only: true`: one array of project-relative paths per goal, in task order. Example:
+
+```json
+{"tasks":["Review engine/jobs.py","Review engine/routes.py"],"read_only":true,"required_files":[["engine/jobs.py"],["engine/routes.py"]]}
+```
+
+A single `goal` also takes a nested list, e.g. `[["engine/jobs.py"]]`. These are verification targets, not a read allowlist. `completed_with_warnings` means all declared targets reported successful reads but additional file probes missed or hit directories. Check the answer against the source. An unverified candidate (`review_required`, `ok: false`) is **not** a successful review. Verify its scope before using it. A completed batch can still contain failures. Do not repeat successful tasks, expand writes after an unanswered question, or retry a terminal failure without new evidence and a changed plan. These are leader instructions, not a sandbox.
 
 Try: “Delegate a review of `engine/plugin.py` to the executor. Do not edit files. Check each finding against the source before reporting it.” Inspect `orch_execute` to confirm delegation. Simple questions can be answered directly.
 
@@ -103,7 +111,7 @@ These are shortcuts and examples, not a fixed list. The picker uses configured H
 
 Finish or cancel outstanding work first. Back up the profile's `orchestrator` directory with the gateway stopped. Update the agent and UI together; reload the agent and Desktop plugins and verify `/orch status` plus `/orch models`. The Desktop-only Git installer may follow the latest commit; use matching files from the intended revision when pinning or reverting.
 
-Existing chat settings stay in place. Old unqualified Qwen routes start disabled: check the endpoint and enable the pair again to pin it. No YAML changes are needed. To roll back, restore both 0.1.4 components. Unsupported routes appear disabled to the older build. Editing a chat on the old version supersedes that chat's newer policy. Keep the receipt database; reverting software does not revert project edits.
+Existing chat settings stay in place. Old unqualified Qwen routes stay disabled until you explicitly select the provider and model. Choose the entry under the correct provider in Desktop, or copy the full `provider/model` from `/orch models qwen` into the pair command. Changing effort or enabling alone cannot confirm the endpoint. No YAML changes are needed. To roll back, restore both 0.1.4 components. Unsupported routes appear disabled to the older build. Editing a chat on the old version supersedes that chat's newer policy. Keep the receipt database; reverting software does not revert project edits.
 
 ## Trust and compatibility
 

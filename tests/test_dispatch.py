@@ -262,3 +262,68 @@ def test_conflicting_host_workspace(session, monkeypatch):
     other = Path(cwd.__file__).parent
     monkeypatch.setattr(cwd, "scoped_session_cwd", lambda: str(other))
     assert "error" in call(goal="do not edit")
+
+
+def test_cancel_verifies_leader_and_never_fetches_results(session, monkeypatch):
+    change, call, _, parent, _ = session
+    monkeypatch.setattr(
+        plugin, "neon", lambda **kw: {"ok": True, "output": "private result"}
+    )
+    change(enabled=True)
+    done = call(goal="review", read_only=True)
+    assert done["ok"], done
+    jid = done["job_id"]
+    parent.reasoning_config = {"effort": "low"}
+    assert "Reconcile" in call(job_id=jid, cancel=True).get("error", "")
+    parent.reasoning_config = {"effort": "high"}
+    assert call(job_id=jid, cancel=True) == {"job_id": jid, "state": "complete"}
+    assert call(job_id=jid)["output"] == "private result"
+    assert "error" in call(job_id="unknown", cancel=True)
+
+
+def test_required_files_match_each_review_only(session, monkeypatch):
+    change, call, hooks, parent, _ = session
+    change(enabled=True)
+
+    def invoke(**kw):
+        return {"ok": True, "output": kw["required_files"]}
+
+    monkeypatch.setattr(plugin, "neon", invoke)
+    args = {
+        "tasks": ["one", "two"],
+        "read_only": True,
+        "required_files": [["a.py"], ["b.py", "c.py"]],
+    }
+    for invalid in (None, [], ["a", "b"], [["../a"], ["b"]], [["a"]]):
+        assert "error" in call(**dict(args, required_files=invalid))
+    assert "error" in call(**dict(args, read_only=False))
+    result = call(**args)
+    assert result.get("ok"), result
+    assert [r["output"] for r in result["results"]] == args["required_files"]
+    assert call(**args)["job_id"] == result["job_id"]
+    assert (
+        call(**dict(args, required_files=[["a.py"], ["b.py"]]))["job_id"]
+        != result["job_id"]
+    )
+    assert call(goal="one", read_only=True, required_files=[["a.py"]])["output"] == [
+        "a.py"
+    ]
+    rules = hooks["pre_llm_call"](model=parent.model)["context"]
+    for term in ("required_files", "review_required", "unanswered", "new evidence"):
+        assert term in rules
+
+
+def test_review_rejects_directory_before_admission(session, monkeypatch):
+    change, call, _, _, root = session
+    change(enabled=True)
+    sent = []
+    monkeypatch.setattr(
+        plugin, "neon", lambda **kw: sent.append(kw) or {"ok": True, "output": "bad"}
+    )
+    (root / "src").mkdir()
+    (root / "link").symlink_to(root.parent, target_is_directory=True)
+    for path in ["src", "link/file.txt"]:
+        result = call(
+            tasks=["one", "two"], read_only=True, required_files=[["a.py"], [path]]
+        )
+        assert "error" in result and "job_id" not in result and not sent
