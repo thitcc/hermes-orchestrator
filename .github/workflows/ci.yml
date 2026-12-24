@@ -1,0 +1,51 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  quality:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lint workflows, Python and JavaScript
+        run: |
+          bash ci/tool.sh actionlint
+          python3 -m venv "$RUNNER_TEMP/lint"
+          "$RUNNER_TEMP/lint/bin/pip" install --only-binary=:all: ruff==0.17.8
+          "$RUNNER_TEMP/lint/bin/ruff" check .
+          "$RUNNER_TEMP/lint/bin/ruff" format --check .
+          for script in ci/*.sh; do bash -n "$script"; done
+          for js in desktop/plugin.js ui/*/plugin.js tests/ui/*.{js,cjs}; do node --check "$js"; done
+          npx --yes prettier@3.10.3 --check desktop/plugin.js ui/*/plugin.js tests/ui/*.{js,cjs} .github/workflows/*.yml
+          python3 -B -m unittest discover -s ci
+  security:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check tracked files and commit history
+        run: |
+          python3 - <<'PY'
+          import re, subprocess
+          files = subprocess.check_output(["git", "ls-files", "-z"]).split(b"\0")
+          if any(re.search(rb"(^|/)(\.env(\..*)?|auth\.json|config\.yaml|id_rsa|id_ed25519|[^/]+\.(pem|key|sqlite3?|db|log|zip))$", f, re.I) for f in files):
+              raise SystemExit("Remove local profiles, keys, logs, databases or archives")
+          PY
+          bash ci/tool.sh gitleaks git --redact --no-banner --log-opts=HEAD .
+  host:
+    uses: ./.github/workflows/hermes-compat.yml
+    with:
+      upstream: false

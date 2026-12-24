@@ -1,0 +1,100 @@
+name: Hermes compatibility
+on:
+  workflow_call:
+    inputs:
+      upstream:
+        type: boolean
+        required: true
+  schedule:
+    - cron: "23 8 * * 2"
+  workflow_dispatch:
+    inputs:
+      upstream:
+        description: Include upstream main alongside stable
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      targets: ${{ steps.core.outputs.targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: core
+        name: Resolve stable and optionally upstream HEAD
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECK_UPSTREAM: ${{ github.event_name == 'schedule' || inputs.upstream }}
+        run: python3 -B ci/targets.py
+  contracts:
+    needs: resolve
+    strategy:
+      fail-fast: false
+      matrix:
+        core: ${{ fromJSON(needs.resolve.outputs.targets) }}
+        suite: [backend, gateway, chromium]
+    name: ${{ matrix.suite }} / ${{ matrix.core.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: hermes-orchestrator
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: NousResearch/hermes-agent
+          ref: ${{ matrix.core.sha }}
+          path: core
+          persist-credentials: false
+      - name: Cache package downloads only
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/pm/cache/uv
+            ${{ runner.temp }}/pm/cache/pnpm/store
+          key: ubuntu24-${{ matrix.suite }}-${{ hashFiles('core/pm/lock.json', 'core/uv.lock', 'core/pnpm-lock.yaml') }}
+      - name: Install Hermes toolchain
+        working-directory: core
+        env:
+          TOOLCHAIN: ${{ matrix.suite == 'chromium' && 'all' || 'python' }}
+        run: |
+          for phase in prepare install; do
+            python3 -S scripts/ci/setup_toolchain.py "$phase" --toolchain "$TOOLCHAIN" --home "$RUNNER_TEMP/pm"
+          done
+      - name: Build locked Python environment
+        working-directory: core
+        run: |
+          "$HERMES_PYTHON" -m pm.build_env --source . --out "$RUNNER_TEMP/runtime" --group dev --group test
+          echo "$RUNNER_TEMP/runtime/bin" >> "$GITHUB_PATH"
+      - name: Prepare a disposable Desktop and Chromium
+        if: matrix.suite == 'chromium'
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/browsers
+        run: |
+          mkdir "$RUNNER_TEMP/client"
+          git -C core archive HEAD apps/desktop apps/shared scripts package.json pnpm-lock.yaml pnpm-workspace.yaml | tar -x -C "$RUNNER_TEMP/client"
+          (cd "$RUNNER_TEMP/client" && pnpm --filter './apps/desktop...' install --frozen-lockfile --ignore-scripts)
+          cd hermes-orchestrator/tests/ui
+          npm ci --ignore-scripts --no-fund --no-audit
+          node_modules/.bin/playwright install --only-shell chromium
+      - name: Exercise contracts on loopback only
+        working-directory: hermes-orchestrator
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: bash ci/offline.sh "$SUITE"
+      - name: Collect Chromium failure evidence
+        if: failure() && matrix.suite == 'chromium'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chromium-${{ matrix.core.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/qa/reports/**/test-failed-*.png
+            ${{ runner.temp }}/qa/reports/**/trace.zip
+          if-no-files-found: ignore
+          retention-days: 5
