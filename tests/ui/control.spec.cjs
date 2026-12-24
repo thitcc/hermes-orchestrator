@@ -22,19 +22,6 @@ test("one control; scoped settings, drag and refusal", async ({
   let picks = [],
     deny = false;
   await page.exposeFunction("rpc", async (name, p) => {
-    if (name === "model.options") {
-      expect(p.session_id).toBe("local-a");
-      return {
-        providers: [
-          {
-            slug: "custom:example",
-            name: "Example",
-            is_user_defined: true,
-            models: ["qwen4-mini"],
-          },
-        ],
-      };
-    }
     if (name === "session.model") {
       picks.push(p);
       return deny ? { confirm_required: true } : { ok: true };
@@ -91,10 +78,27 @@ test("one control; scoped settings, drag and refusal", async ({
   await expect(page.getByText("Show model names and effort")).toHaveCount(0);
   await expect(
     page.getByLabel("Orchestrator model").locator("option:checked"),
-  ).toHaveText("GPT-6.3-astra");
+  ).toHaveText("gpt-6.3-astra");
   await expect(
     page.getByLabel("Executor model").locator("option:checked"),
   ).toHaveText("Gemini 4 Neon");
+  await expect(
+    page
+      .getByLabel("Orchestrator model")
+      .locator("optgroup[label='Claude Code (subscription)'] option"),
+  ).toHaveText("claude-opus-5-6[1m]");
+  await expect(
+    page
+      .getByLabel("Orchestrator model")
+      .locator("optgroup[label='Anthropic'] option"),
+  ).toHaveText("claude-opus-5-6[1m]");
+  const children = page.getByLabel("Max concurrent children");
+  await expect(children.locator("option:checked")).toHaveText(
+    "Hermes default (10)",
+  );
+  await children.selectOption("2");
+  await stable();
+  await expect(children).toHaveValue("2");
   await flip("Float control");
   await expect(btn).toHaveText("Astra High → Neon High");
   await flip("Show model names and effort");
@@ -134,6 +138,9 @@ test("one control; scoped settings, drag and refusal", async ({
   await expect(btn).toHaveAttribute("aria-pressed", "true");
   expect(Math.abs((await btn.boundingBox()).y - 197)).toBeLessThan(3);
   await tap();
+  await expect(children).toHaveValue("2");
+  await children.selectOption("");
+  await stable();
   await flip("Show model names and effort");
   await stable();
   const level = page.getByLabel("Executor effort");
@@ -155,11 +162,13 @@ test("one control; scoped settings, drag and refusal", async ({
   await page.getByLabel("Executor effort").selectOption("low");
   await expect(btn).toHaveText("Astra High → Neon Low");
   expect(picks.length).toBe(1);
-  await page.getByLabel("Orchestrator model").selectOption("qwen");
+  await page
+    .getByLabel("Orchestrator model")
+    .selectOption("custom:studio/Qwen4-Demo");
   await stable();
   expect(picks.at(-1).payload).toMatchObject({
-    provider: "custom:Example",
-    model: "qwen4-mini",
+    provider: "custom:studio",
+    model: "Qwen4-Demo",
   });
   await page.getByLabel("Orchestrator model").selectOption("astra");
   await stable();

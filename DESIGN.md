@@ -21,11 +21,20 @@ rounded:
   button: 9px
   menu: 15px
   pill: 30px
+  field: 8px
 spacing:
   small: 6px
   medium: 10px
   large: 12px
 components:
+  catalog-field:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.primary}"
+    rounded: "{rounded.field}"
+    height: 36px
+  catalog-touch:
+    height: 44px
+    rounded: "{rounded.field}"
   inactive:
     backgroundColor: "{colors.surface}"
     textColor: "{colors.secondary}"
@@ -73,7 +82,11 @@ Arraste direto, sem inércia, após 4 px. Guardar proporções por conversa. Can
 
 ## Components
 
-Um único botão nos quatro estados: desligado, fixo destacado, flutuante compacto, flutuante com nomes e esforços. O seletor usa “Qwen 4” e o controle flutuante usa “Qwen”, sem expor o ID local. Se a escolha de líder Qwen for ambígua ou não estiver disponível, conservar a seleção e mostrar o aviso. O catálogo de execução deste plugin é restrito; o catálogo nativo do Hermes continua disponível. Os controles de posição aparecem só no modo flutuante. O reset aparece quando há uma posição salva. High é o padrão nos dois papéis. XHigh só aparece para o executor Neon, com essa mesma grafia no seletor e no rótulo flutuante. Ao mudar de Neon XHigh para outro executor, exibir High.
+Um único botão nos quatro estados: desligado, fixo destacado, flutuante compacto, flutuante com nomes e esforços. O flutuante oferece o resumo e a opção de restaurar a posição salva. O seletor nativo do Hermes permanece separado.
+
+Na 0.2.0, cada papel mostra o provedor alinhado à direita do título. Agrupar o catálogo por origem, sem confundir assinatura com API. Mostrar o ID do modelo e reservar 100 px para o esforço, com 6 px entre os campos. Preservar a seleção indisponível com aviso, sem substituí-la. Neon é exclusivo de execução e oferece XHigh. Nos demais, seguir os níveis disponíveis ou Default quando não houver ajuste. High é a sugestão inicial.
+
+**Max concurrent children** ocupa toda a última linha. Mostrar `Hermes default (N)` com o teto atual, nunca um valor fixo. Oferecer números positivos até esse teto e manter a opção de voltar a herdar. Estados de referência: Desktop com Astra High → Neon High e limite herdado; toque com um modelo local → Neon e limite explícito.
 
 No modo somente comandos, `/orch hide` oculta o botão fixo ou flutuante e fecha o menu sem deixar espaço reservado. Modelo e esforço nativos continuam independentes. `/orch show` restaura o controle da conversa. Visibilidade não altera a dupla nem liga ou desliga a orquestração.
 
