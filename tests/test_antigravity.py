@@ -4,6 +4,8 @@ import json
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -49,8 +51,10 @@ class ExecutorTest(unittest.TestCase):
                 None,
                 "a\0",
             ),
-            "timeout": (0, -1, True, 1.2, 3601, None),
+            "timeout": (0, -1, True, 1.2, 3601),
             "read_only": (0, 1, None, "true"),
+            "cancel": (True, "yes"),
+            "progress": (False, "print"),
         }.items():
             for value in cases:
                 with self.subTest(field=field, value=str(value)[:25]):
@@ -75,11 +79,33 @@ class ExecutorTest(unittest.TestCase):
             set(settings["permissions"]["deny"]),
             {"command(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"},
         )
+
+    def test_edit_mode_limits_permissions_to_project_edits(self):
+        self.fixture()
         self.assertTrue(self.call()["ok"])
-        normal = self.calls()[-1][0]
+        args = self.calls()[-1][0]
+        settings = json.loads(args[args.index("--settings") + 1])
+        self.assertEqual(settings.pop("agentMode"), "accept-edits")
+        self.assertEqual(set(settings), {"permissions"})
+        self.assertEqual(set(settings["permissions"]), {"deny"})
         self.assertEqual(
-            json.loads(normal[normal.index("--settings") + 1]), {"agentMode": ""}
+            set(settings["permissions"]["deny"]),
+            {"command(*)", "read_url(*)", "execute_url(*)", "mcp(*)"},
         )
+        self.fixture("edit_mode")
+        self.assertEqual(self.call(read_only=True)["code"], "route_mismatch")
+
+    def test_soft_tool_error(self):
+        self.fixture("tool_error")
+        assert self.call().get("code") == "tool_error"
+
+    def test_live_init(self):
+        self.fixture("live_init")
+        self.assertTrue(self.call()["ok"])
+
+    def test_large_valid_stream(self):
+        self.fixture("many")
+        self.assertTrue(self.call()["ok"])
 
     def test_no_model_override(self):
         with self.assertRaises(TypeError):
@@ -95,6 +121,8 @@ import json, os, sys, time
 args = sys.argv[1:]
 with open('calls', 'a') as f:
     print(json.dumps([args, sorted(os.environ), os.getcwd()]), file=f)
+if scenario == 'hang_login' and args[0] == 'login': time.sleep(12)
+if scenario == 'hang_catalog' and args[0] == 'models': time.sleep(12)
 if scenario == 'headless' and os.environ.get('AGY_CLI_FORCE_FILE_TOKEN_STORAGE') != '1':
     print('keyring fallback; not signed in', file=sys.stderr)
     sys.exit(1)
@@ -108,7 +136,10 @@ if args == ['models']:
             print('gemini-4-neon-' + level, 'Gemini Neon')
     sys.exit(0)
 model = args[args.index('--model') + 1]
-init = dict(model=model, cwd=os.getcwd(), permission_mode='request-review')
+mode = json.loads(args[args.index('--settings') + 1])['agentMode']
+init = dict(model=model, cwd=os.getcwd(), permission_mode=mode or 'request-review')
+if scenario == 'live_init': init['permission_mode'] = 'request-review'
+if scenario == 'edit_mode': init['permission_mode'] = 'accept-edits'
 result = dict(status='SUCCESS', response='Concluído.')
 if scenario in ('fallback', 'slow_fallback'): init['model'] = 'gemini-4-carbon-high'
 if scenario == 'fallback_flag': result['fallback'] = True
@@ -141,12 +172,20 @@ if scenario == 'malformed': print('not-json')
 if scenario == 'notice': print('permission denied: segredo', file=sys.stderr)
 if scenario != 'duplicate': print(json.dumps(dict(event='init', init=init)), flush=True)
 if scenario == 'slow_fallback': time.sleep(12)
-if scenario == 'timeout_work':
+if scenario in ('timeout_work', 'long_run'):
     print(json.dumps(dict(event='step_update',step_update={'tool_name':'private','state':'ACTIVE'})),flush=True)
-    time.sleep(12)
+    if scenario == 'timeout_work': time.sleep(12)
+if scenario=='tool_error':print(json.dumps(dict(event='step_update',step_update={'tool_name':'run_command','state':'ERROR'})))
+if scenario == 'many':
+    for _ in range(400):print(json.dumps(dict(event='step_update',step_update={'details':'x'*4096})))
 print(json.dumps(dict(event='step_update', step_update={'tool_info': 'privado'})))
-print(json.dumps(dict(event='result', result=result)))
-sys.exit(int(scenario == 'nonzero'))
+print(json.dumps(dict(event='result', result=result)), flush=True)
+if scenario == 'hang_exit':
+    os.close(1)
+    os.close(2)
+    open('closed', 'w').close()
+    time.sleep(12)
+sys.exit(int(scenario in ('nonzero', 'denied_nonzero')))
 """
         )
         script.chmod(0o700)
@@ -168,8 +207,9 @@ sys.exit(int(scenario == 'nonzero'))
             self.assertEqual(result["output"], "Concluído.")
             slug = "gemini-4-neon-" + level
             self.assertEqual(result["model"], slug)
+            args = self.calls()[-1][0]
             self.assertEqual(
-                self.calls()[-1][0],
+                args,
                 [
                     "-p",
                     goal,
@@ -178,9 +218,9 @@ sys.exit(int(scenario == 'nonzero'))
                     "--output-format",
                     "stream-json",
                     "--print-timeout",
-                    "300s",
+                    "0s",
                     "--settings",
-                    '{"agentMode":""}',
+                    args[args.index("--settings") + 1],
                     "--disable-slash-commands",
                     "--sandbox",
                     "--no-server",
@@ -191,6 +231,146 @@ sys.exit(int(scenario == 'nonzero'))
         for args, keys, cwd in self.calls():
             self.assertEqual(cwd, str(self.project))
             self.assertLessEqual(set(keys), {"HOME", "LANG", "PATH", "LC_CTYPE"})
+
+    def test_cli_budget_excludes_preflight_and_shutdown_margin(self):
+        from engine import antigravity
+
+        self.fixture()
+        elapsed = 0
+
+        def progress(stage, updates):
+            nonlocal elapsed
+            if stage == "catalog":
+                elapsed += 15
+
+        with patch.object(antigravity, "time", wraps=time) as clock:
+            clock.monotonic.side_effect = lambda: time.monotonic() + elapsed
+            self.assertTrue(self.call(timeout=60, progress=progress)["ok"])
+        args = self.calls()[-1][0]
+        duration = args[args.index("--print-timeout") + 1]
+        self.assertRegex(duration, r"^[1-9]\d*s$")
+        self.assertLess(int(duration[:-1]), 45)
+
+    def test_supervised_progress_rearms_idle_timeout(self):
+        from engine import antigravity
+
+        self.fixture("long_run")
+        events = []
+        elapsed = 0
+
+        def progress(stage, updates):
+            nonlocal elapsed
+            events.append((stage, updates))
+            if stage == "execution":
+                elapsed += 1100
+
+        with patch.object(antigravity, "time", wraps=time) as clock:
+            clock.monotonic.side_effect = lambda: time.monotonic() + elapsed
+            self.assertTrue(self.call(timeout=None, progress=progress)["ok"])
+        self.assertEqual(
+            events,
+            [
+                ("login", 0),
+                ("catalog", 0),
+                ("init", 0),
+                ("execution", 0),
+                ("execution", 1),
+                ("execution", 2),
+                ("exit", 2),
+            ],
+        )
+
+    def test_supervised_watchdogs_bound_each_stage(self):
+        from engine import antigravity
+
+        for scenario, stage in [
+            ("hang_login", "login"),
+            ("hang_catalog", "catalog"),
+            ("timeout", "init"),
+            ("timeout_work", "execution"),
+            ("hang_exit", "exit"),
+        ]:
+            with self.subTest(stage=stage):
+                self.fixture(scenario)
+                with patch.dict(antigravity._STAGE_TIMEOUTS, {stage: 0.25}):
+                    r = self.call()
+                self.assertEqual(r["code"], "timeout")
+                self.assertEqual(r["stage"], stage)
+                self.assertNotIn("None", str(r))
+                self.assertNotIn("private", str(r))
+
+    def test_cancel_before_launch_and_between_stages(self):
+        self.fixture()
+        cancel = threading.Event()
+        cancel.set()
+        self.assertEqual(self.call(cancel=cancel)["code"], "cancelled")
+        self.assertFalse((self.project / "calls").exists())
+        cancel.clear()
+
+        def stop(stage, updates):
+            if stage == "init":
+                cancel.set()
+
+        r = self.call(cancel=cancel, progress=stop)
+        self.assertEqual(r["code"], "cancelled")
+        self.assertEqual([args[0] for args, *_ in self.calls()], ["login", "models"])
+
+    def test_cancel_during_silent_stages_and_after_pipe_eof(self):
+        for scenario, stage, marker in [
+            ("hang_login", "login", '"login"'),
+            ("hang_catalog", "catalog", '"models"'),
+            ("timeout", "init", '"-p"'),
+            ("hang_exit", "exit", None),
+        ]:
+            with self.subTest(stage=stage):
+                self.fixture(scenario)
+                cancel = threading.Event()
+                calls = self.project / "calls"
+                calls.unlink(missing_ok=True)
+
+                def stop(cancel=cancel, marker=marker, calls=calls):
+                    while not cancel.wait(0.01):
+                        if marker is None:
+                            ready = (self.project / "closed").exists()
+                        else:
+                            ready = calls.exists() and marker in calls.read_text()
+                        if ready:
+                            cancel.set()
+
+                thread = threading.Thread(target=stop)
+                thread.start()
+                try:
+                    r = self.call(timeout=3, cancel=cancel)
+                finally:
+                    cancel.set()
+                    thread.join()
+                self.assertEqual(r["code"], "cancelled")
+                self.assertEqual(r["stage"], stage)
+                self.assertEqual(r["output"], "")
+
+    def test_cancel_during_step_and_ignore_broken_observer(self):
+        self.fixture("timeout_work")
+        cancel = threading.Event()
+
+        def stop(stage, updates):
+            if updates == 1:
+                cancel.set()
+
+        with patch("os.killpg", wraps=os.killpg) as kill:
+            r = self.call(timeout=3, cancel=cancel, progress=stop)
+        self.assertEqual(r["code"], "cancelled")
+        self.assertEqual(r["stage"], "execution")
+        self.assertEqual(r["step_updates"], 1)
+        self.assertNotIn("private", str(r))
+        pid = kill.call_args.args[0]
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(pid, os.WNOHANG)
+
+        def broken(stage, updates):
+            raise RuntimeError("private")
+
+        self.fixture()
+        self.assertTrue(self.call(progress=broken)["ok"])
 
     def test_headless_same_store_for_catalog_and_task(self):
         self.fixture("headless")
@@ -235,7 +415,12 @@ sys.exit(int(scenario == 'nonzero'))
                 self.assertEqual(result["output"], "")
 
     def test_permission_denials_are_not_success_or_malformed_json(self):
-        for scenario in ("denied", "denied_partial", "denied_unknown"):
+        for scenario in (
+            "denied",
+            "denied_partial",
+            "denied_unknown",
+            "denied_nonzero",
+        ):
             with self.subTest(scenario=scenario):
                 self.fixture(scenario)
                 result = self.call()
@@ -246,7 +431,7 @@ sys.exit(int(scenario == 'nonzero'))
                 self.assertNotIn("private", str(result))
                 if scenario != "denied_unknown":
                     self.assertIn("Bash", result["error"])
-        self.assertEqual(sum(args[0] == "-p" for args, *_ in self.calls()), 3)
+        self.assertEqual(sum(args[0] == "-p" for args, *_ in self.calls()), 4)
         self.fixture("no_denials")
         self.assertTrue(self.call()["ok"])
 

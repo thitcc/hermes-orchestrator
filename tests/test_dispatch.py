@@ -15,6 +15,7 @@ def session(tmp_path, monkeypatch):
     handlers = {}
     plugin.attach(
         NS(
+            session_cwd=lambda: str(tmp_path),
             register_tool=lambda name, group, schema, fn, **kw: tools.update(
                 {name: fn}
             ),
@@ -85,7 +86,10 @@ def test_policy(session, monkeypatch):
     assert "error" in call(goal="not local") and not seen
     monkeypatch.setenv("TERMINAL_ENV", "local")
     result = call(goal="one whole task")
-    assert result["ok"] and seen == [
+    assert result["ok"] and [
+        {k: v for k, v in item.items() if k not in ("progress", "cancel")}
+        for item in seen
+    ] == [
         {
             "goal": "one whole task",
             "workdir": str(tmp),
@@ -145,3 +149,116 @@ def test_worker(session, monkeypatch):
     )
     monkeypatch.setattr(spawn, "is_spawn_paused", lambda: True)
     assert "error" in call(goal="test") and len(seen) == 1
+
+
+def test_batch_wait_rejoin(session, monkeypatch):
+    import threading
+
+    from engine import jobs
+
+    change, call, _, _parent, _ = session
+    monkeypatch.setattr(jobs, "window", lambda: 0.12)
+    seen = []
+    gate = threading.Event()
+
+    def invoke(**kw):
+        seen.append(kw["goal"])
+        gate.wait(4)
+        return {"ok": True, "output": kw["goal"]}
+
+    monkeypatch.setattr(plugin, "neon", invoke)
+    change(enabled=True, children=2)
+    args = {"tasks": ["one", "two", "three"], "read_only": True}
+    first = call(**args)
+    assert first.get("state") == "running", first
+    jid = first["job_id"]
+    assert call(**args)["job_id"] == jid and sorted(seen) == ["one", "two"]
+    assert call(job_id=jid)["state"] == "running"
+    gate.set()
+    result = call(job_id=jid)
+    assert result["ok"] and [x["output"] for x in result["results"]] == args["tasks"]
+    assert len(seen) == 3
+    assert "error" in call(job_id=jid, goal="surprise")
+    assert "error" in call(tasks=["same", "same"])
+
+
+def test_validation_cleanup(session, monkeypatch):
+    from agent.subagents import spawn
+
+    change, call, _, parent, _ = session
+    seen = []
+    change(enabled=True, executor="astra")
+    from agent.subagents import routes as api
+
+    monkeypatch.setattr(api, "route_for_config", lambda cfg, p: api.TaskRoute(cfg, cfg))
+    monkeypatch.setattr(
+        spawn,
+        "_build_children",
+        lambda *a, **kw: (
+            [
+                (
+                    0,
+                    {},
+                    NS(
+                        provider="openai-codex",
+                        model=parent.model,
+                        reasoning_config="bad",
+                    ),
+                )
+            ],
+            None,
+        ),
+    )
+    monkeypatch.setattr(spawn, "_discard_built_children", lambda *a: seen.append(a))
+    assert "error" in call(goal="should reject")
+    assert len(seen) == 1
+
+
+def test_reader_guard(session, monkeypatch):
+    from engine import native
+
+    _, _, hooks, _, _ = session
+    monkeypatch.setattr(
+        native,
+        "reader_denied",
+        lambda sid, name: sid == "child" and name == "patch",
+        raising=False,
+    )
+    assert (
+        hooks["pre_tool_call"](tool_name="patch", session_id="child")["action"]
+        == "block"
+    )
+    assert not hooks["pre_tool_call"](tool_name="patch", session_id="a")
+
+
+def test_removed_effort_is_not_dispatched(session, monkeypatch):
+    from engine import native
+
+    change, call, _, _, _ = session
+    change(enabled=True, executor="astra")
+    monkeypatch.setattr(
+        routes,
+        "providers",
+        lambda: [
+            {
+                "slug": "openai-codex",
+                "models": ["gpt-6.3-astra"],
+                "capabilities": {"gpt-6.3-astra": {"reasoning_efforts": ["low"]}},
+            }
+        ],
+    )
+    monkeypatch.setattr(native, "execute", lambda *a, **kw: {"ok": True})
+    assert "error" in call(goal="should refuse")
+
+
+def test_conflicting_host_workspace(session, monkeypatch):
+    change, call, _, _, _ = session
+    import agent.runtime_cwd as cwd
+
+    change(enabled=True)
+    monkeypatch.setattr(plugin, "neon", lambda **kw: {"ok": True})
+    from pathlib import Path
+
+    other = Path(cwd.__file__).parent
+    monkeypatch.setattr(cwd, "scoped_session_cwd", lambda: str(other))
+    assert "error" in call(goal="do not edit")

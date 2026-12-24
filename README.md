@@ -2,7 +2,7 @@
 
 Choose who plans the work and who executes it in each Hermes chat. The orchestrator stays in Hermes, delegates a complete task, then checks the result. For example, use a local Qwen 4 model to lead and Gemini 4 Neon to implement a change.
 
-**Experimental · 0.1.4** — Independent plugin. Tested against Hermes Agent 1.0.8 with a Linux backend. Not an official catalog entry.
+**Experimental · 0.2.0** — Independent plugin. Tested against Hermes Agent 1.0.8 and 1.1.0 with a Linux backend. Not an official catalog entry.
 
 ## Install from Git
 
@@ -45,16 +45,21 @@ The **agent plugin** handles `/orch` directly. Send one command at a time in a p
 | `/orch help` | List syntax and supported choices. |
 | `/orch on` | Enable the saved pair. The first default is Astra High → Neon High. |
 | `/orch qwen low neon high` | Choose the lead, lead effort, executor and executor effort, then enable. |
+| `/orch models [query] [page]` | Find exact provider/model IDs and available effort levels. Try `/orch models qwen`. |
+| `/orch children 2` or `/orch children default` | Set a concurrency ceiling or inherit the current Hermes setting. |
+| `/orch jobs` | List recent job IDs and progress, without prompts or results. |
+| `/orch cancel <id>` | Request cancellation, including queued items. No undo. |
+| `/orch clear <id>` | Remove a non-live receipt to allow an intentional repeat. Check artifacts first. |
 | `/orch off` | Disable orchestration, keeping the pair. |
 | `/orch hide` or `/orch show` | Hide or restore the Desktop control without toggling orchestration. |
 
-Use `astra`, `opus` or `qwen` as lead and any of those or `neon` as executor. Efforts: `low`, `medium`, `high`; `xhigh` only for Neon. Wait until the chat is idle before changing settings.
+Use the exact `provider/model` from the list, preserving case, or a shortcut below. For example, `/orch custom:studio/Qwen4-Demo low neon high` requires that exact configured model. Levels are route-specific; use `default` for a model without an effort control. Settings changes require an idle chat. Cancel and status are available during work if the client forwards them.
 
 **Select the matching lead and effort in Hermes.** Unlike the Desktop picker, a command saves the pair but does not switch the native chat model. For example, choose Astra and High in the chat, then send `/orch astra high neon high`. `ON` means enabled, not proof that an executor ran. If the reply says **paused** or **unverified**, check the native controls and run `/orch status` again. The running agent is checked before delegation.
 
-Commands require a connected client that forwards plugin slash commands to the gateway. Start with `/orch status` and expect `Orchestrator OFF` in a fresh chat. If the app treats this as a prompt or reports an unknown command, stop: that is not a plugin response. The official Mobile app still needs device verification. There is no Mobile icon in this release.
+Commands require a connected client that forwards plugin slash commands to the gateway. Start with `/orch status` and expect `Orchestrator OFF` in a fresh chat. If the app treats this as a prompt or reports an unknown command, stop: that is not a plugin response. On Hermes Mobile, use commands and select the lead manually. The Desktop extension does not add a Mobile icon.
 
-Live visibility and refresh require the 0.1.4 Desktop UI and agent. If another device changed the settings while disconnected, refocus or reopen the chat. Don't disable the whole plugin to hide its icon.
+Use matching 0.2.0 agent and Desktop components. If another device changed the settings while disconnected, refocus or reopen the chat. Don't disable the whole plugin to hide its icon.
 
 ![Desktop composer with only native controls after hiding the Orchestrator](docs/command-only.png)
 
@@ -62,13 +67,24 @@ Live visibility and refresh require the 0.1.4 Desktop UI and agent. If another d
 
 1. Open a chat in a project. Click the icon next to the model and switch on **Enable for this chat**. New chats start off. The initial selection is Astra High → Neon High.
 2. Pick the orchestrator, executor and reasoning effort separately. Changing the orchestrator requests a model change for this session. If Hermes asks for confirmation, confirm it there first. Disabling orchestration does not restore the previous chat model.
-3. Optionally turn on **Float control** to drag the same button away from the composer. Only the floating button can show names and effort. Use **Reset position** to bring it back.
+3. Leave **Max concurrent children** at **Hermes default** or choose a lower limit for this chat.
+4. Optionally turn on **Float control** to drag the same button away from the composer. Only the floating button can show names and effort. Use **Reset position** to bring it back.
 
 For Neon reviews, provide relative paths when possible. The leader should call `orch_execute` with `read_only: true`. This requests CLI restrictions for this task only, not OS-level isolation. A denied action fails the task even when the CLI exits successfully.
 
 Try: “Delegate a review of `engine/plugin.py` to the executor. Do not edit files. Check each finding against the source before reporting it.” Inspect `orch_execute` to confirm delegation. Simple questions can be answered directly.
 
 ![Orchestrator settings in a test chat with separate model and effort fields](docs/settings.png)
+[Compact touch layout](docs/settings-touch.png)
+
+## Longer jobs and independent tasks
+
+Ask the leader to split independent work into a single batch, for example: “Review the routes, scheduler and command handler in parallel. Give each worker one file. Do not edit anything. Verify and consolidate the findings.” The leader decides what to split and checks the outputs. A batch uses one selected executor route, not a mix of providers. The limit is a ceiling, not a quota; providers may queue requests.
+
+- `orch_execute` accepts one `goal` or `tasks` (1–32 distinct strings, up to 16,000 characters each). Native batches use file readers, not the full tools of a single native goal. For parallel Neon reviews use `read_only: true`. Writes to the same or nested workspace are serialized by this supervisor. This is not a filesystem lock or isolation from other apps.
+- A short job returns directly. Otherwise the leader waits on the same `job_id` in bounded calls within the original turn. No gateway injection, global permission change or user-selected timeout is required. Other chats stay usable. Each wait may need another model call. Model behavior, turn limits, provider limits and inactivity can still interrupt the flow.
+- If the leader stops early, check `/orch jobs` and ask it to retrieve the existing ID, not start over. `stopping` is not `cancelled`. Results are held in memory for up to one hour and at most the latest 64 completed batches per supervisor. Admission receipts persist in `orchestrator/receipts.sqlite3` (chat, fingerprint, ID and state, not raw goals or outputs). Hermes and provider histories are separate.
+- Identical submissions in the same chat reuse the receipt, even after completion. A gateway restart does not resume workers or recover output. An unconfirmed receipt appears as `uncertain`. Check for partial work and outstanding processes before clearing a receipt. Do not run multiple gateways against one profile.
 
 ## Models and prerequisites
 
@@ -79,15 +95,20 @@ Try: “Delegate a review of `engine/plugin.py` to the executor. Do not edit fil
 | Qwen 4 | Yes | Yes | One custom provider model with a Qwen 4 ID, e.g. `qwen4-mini` |
 | Gemini 4 Neon | No | Yes | Official [Antigravity CLI](https://antigravity.google/docs/install?tab=cli) (`agy`), signed in, with access to Neon |
 
-Only configure the routes you intend to use. Low, Medium and High are selectable for both roles. XHigh is exclusive to Neon. Provider support and billing depend on your account. The plugin does not supply models, accounts or credentials.
+These are shortcuts and examples, not a fixed list. The picker uses configured Hermes routes, with separate provider groups for subscriptions and APIs. The `opus` shortcut never selects the Anthropic API. Selecting another provider explicitly may incur charges. An advertised route is not a guarantee of access or provider support. Neon is executor-only and uses the official CLI, not a Hermes inference provider.
 
-Qwen discovery checks custom providers, not endpoint locality. Verify the endpoint is yours before sending work. Give exactly one configured model an ID beginning with `qwen4`, `qwen-4`, `qwen_4` or `qwen 4` followed by a separator or the end of the ID. Ambiguous routes are refused.
+`qwen` requires exactly one matching custom Qwen 4 ID. When there are several, select the exact route instead. Verify the endpoint: a custom provider is not necessarily local. A saved qualified route does not follow changes to the provider slug.
+
+## Upgrade and rollback
+
+Finish or cancel outstanding work first. Back up the profile's `orchestrator` directory with the gateway stopped. Update the agent and UI together; reload the agent and Desktop plugins and verify `/orch status` plus `/orch models`. The Desktop-only Git installer may follow the latest commit; use matching files from the intended revision when pinning or reverting.
+
+Existing chat settings stay in place. Old unqualified Qwen routes start disabled: check the endpoint and enable the pair again to pin it. No YAML changes are needed. To roll back, restore both 0.1.4 components. Unsupported routes appear disabled to the older build. Editing a chat on the old version supersedes that chat's newer policy. Keep the receipt database; reverting software does not revert project edits.
 
 ## Trust and compatibility
 
-- The 0.1.2 Desktop UI works with the 0.1.1 agent when its Qwen route matches the one custom Qwen 4 model in your profile.
 - Install only code you trust. Agent tools can read or change project files. A project folder is not a sandbox. A local orchestrator does not keep work local when the executor is a cloud service. Do not include secrets in delegated goals.
-- Neon runs `agy` as a separate agent on the **backend** in an explicit project directory, with a local terminal backend. The goal can be visible in process arguments. See the [CLI contract and limits](docs/antigravity.md).
+- Neon runs `agy` as a separate agent on the **backend** in the project directory already bound to the chat, with a local terminal backend. The goal can be visible in process arguments. See the [CLI contract and limits](docs/antigravity.md).
 - Chat settings are stored in the agent profile under `orchestrator/preferences.sqlite3`. The plugin does not change the global default model. A refusal or timeout does not undo work already done.
 - The tested setup uses in-process plugins and native delegation. The native adapter uses internal Hermes APIs for per-worker effort. The UI uses composer layout selectors. Both can change between Hermes releases; re-test after upgrades. Do not weaken your isolation settings to bypass an error.
 

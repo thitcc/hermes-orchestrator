@@ -7,40 +7,9 @@ import {
 } from "react";
 import { host, useValue, useComposerSession } from "@hermes/plugin-sdk";
 
-const choices = {
-  astra: ["Astra", "openai-codex", "gpt-6.3-astra"],
-  opus: [
-    "Opus",
-    "claude-subscription-directsdk-experimental",
-    "claude-opus-5-6[1m]",
-  ],
-  qwen: ["Qwen"],
-  neon: ["Neon", "antigravity", "gemini-4-neon"],
-};
-const fullName = {
-  astra: "GPT-6.3-astra",
-  opus: "Opus 5.6",
-  qwen: "Qwen 4",
-  neon: "Gemini 4 Neon",
-};
-async function localQwen(id) {
-  const catalog = await host.request("model.options", {
-    session_id: id,
-    explicit_only: true,
-  });
-  const options = (catalog?.providers ?? []).flatMap((p) => {
-    if (!p.is_user_defined || !p.slug?.startsWith("custom:") || !p.name?.trim())
-      return [];
-    return (p.models ?? [])
-      .filter(
-        (m) => typeof m === "string" && /^qwen[ _-]?4(?:$|[-_ .:/])/i.test(m),
-      )
-      .map((m) => ["Qwen", `custom:${p.name}`, m]);
-  });
-  if (options.length !== 1)
-    throw Error("Configure exactly one custom Qwen 4 model in Hermes.");
-  return options[0];
-}
+const short = (key) =>
+  ({ astra: "Astra", opus: "Opus", neon: "Neon", qwen: "Qwen" })[key] ||
+  key.split("/").slice(1).join("/");
 const caps = (s) =>
   s === "xhigh" ? "XHigh" : s.charAt(0).toUpperCase() + s.slice(1);
 const clamp = (n, max = 1) => Math.min(Math.max(max, 0), Math.max(0, n));
@@ -53,6 +22,7 @@ const css = `
 .ho-trigger[popover]{position:fixed;width:max-content;max-width:calc(100vw - 20px);height:34px;min-width:34px;border-radius:30px;cursor:grab;touch-action:none;border:1px solid color-mix(in srgb,var(--ui-accent) 32%,var(--ho-surface));box-shadow:0 2px 6px color-mix(in srgb,var(--ui-bg) 22%,transparent)}
 .ho-trigger[popover]:not(:popover-open){display:none}.ho-trigger[popover]:active{cursor:grabbing}.ho-trigger.ho-text{padding-inline:12px}.ho-text span{min-width:0;overflow:hidden;text-overflow:ellipsis}.ho-panel{position:fixed;background:var(--ho-surface);color:var(--ui-text-primary);width:min(365px,calc(100vw - 20px));border:1px solid var(--ui-stroke-secondary);box-shadow:0 12px 32px color-mix(in srgb,var(--ui-bg) 60%,transparent);border-radius:15px;padding:10px;overflow:auto;overscroll-behavior:contain;font-size:13px;text-align:left}
 .ho-panel button,.ho-panel select{font:inherit;background:none;color:inherit;border:none;cursor:pointer;border-radius:8px;padding:7px;min-height:34px}.ho-panel select{border:1px solid var(--ui-stroke-secondary);width:100%;background:var(--ho-surface);min-width:0}.ho-panel option{color:inherit;background:var(--ho-surface)}.ho-panel button:hover,.ho-trigger:hover{background:var(--ho-tint)}.ho-root :focus-visible{outline:2px solid var(--ui-accent);outline-offset:1px}.ho-panel header,.ho-panel button[role=switch]{display:flex;align-items:center;justify-content:space-between;width:100%;gap:12px}.ho-panel header{padding-left:7px;font-weight:650;font-size:14px}.ho-panel button[role=switch]::after{content:'';width:30px;height:18px;flex:none;border-radius:12px;background:var(--ui-stroke-secondary);box-shadow:inset 0 0 0 1px var(--ui-stroke-secondary);background-image:radial-gradient(circle at 9px center,var(--ui-text-primary) 6px, transparent 7px)}.ho-panel button[aria-checked=true]::after{background-color:var(--ui-accent);background-image:radial-gradient(circle at 21px center,var(--ho-surface) 6px,transparent 7px)}.ho-panel .ho-role{border-top:1px solid var(--ui-stroke-secondary);padding:9px 6px 5px;margin-top:6px;display:grid;grid-template-columns:minmax(0,1fr) 100px;gap:6px}.ho-role strong{grid-column:1/-1;font-size:12px;color:var(--ui-text-secondary)}.ho-panel [role=alert]{padding:6px;line-height:1.5}.ho-panel button:disabled,.ho-panel select:disabled{opacity:.55;cursor:default}
+.ho-label{display:flex;justify-content:space-between;gap:8px}.ho-role small{font-weight:400;text-align:right;color:var(--ui-text-secondary);font-size:12px;overflow-wrap:anywhere}.ho-limit select{grid-column:1/-1}.ho-panel select{text-overflow:ellipsis}
 @media(pointer:coarse){.ho-panel select,.ho-panel button{min-height:44px}.ho-trigger[popover]{height:44px;min-width:44px}.ho-trigger:not([popover])::after{position:absolute;content:'';inset:-7px -3px}}
 `;
 // Read only documented data-slot layout hooks. Never move or replace a host node.
@@ -93,7 +63,7 @@ function locate(root, btn, panel, state, pos) {
   if (!panel?.matches(":popover-open")) return;
   const b = btn.getBoundingClientRect();
   panel.style.maxHeight = Math.max(innerHeight - 20, 100) + "px";
-  const above = b.top - panel.offsetHeight - 8,
+  const above = b.top - panel.offsetHeight - 14,
     below = b.bottom + 8;
   const top =
     above >= 8
@@ -122,6 +92,7 @@ function Control({ id }) {
     waiting = useRef(false),
     alive = useRef(true);
   const [state, set] = useState(null),
+    [catalog, setCatalog] = useState(null),
     [open, show] = useState(false),
     [error, fail] = useState(""),
     [saving, save] = useState(false);
@@ -139,7 +110,7 @@ function Control({ id }) {
   // A session event is an invalidation, never a source of routing data.
   // Reads and writes can resolve out of order across attached clients.
   const accept = (next) =>
-    set((old) => (!old || next.version > old.version ? next : old));
+    set((old) => (!old || next.version >= old.version ? next : old));
   useEffect(() => {
     alive.current = true;
     let disposed = false;
@@ -167,6 +138,28 @@ function Control({ id }) {
       alive.current = false;
     };
   }, [id]);
+  useEffect(() => {
+    if (!open) return;
+    let disposed = false;
+    setCatalog(null);
+    host
+      .request("plugin.hermes-orchestrator.settings", {
+        session_id: id,
+        catalog: true,
+      })
+      .then(({ models, aliases }) => {
+        if (!models || !aliases) throw Error();
+        if (!disposed) setCatalog({ models, aliases });
+      })
+      .catch(() => {
+        if (!disposed)
+          fail("Catalog unavailable. Check the agent plugin and reopen.");
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [id, open]);
+  const lookup = (k) => catalog?.models[catalog.aliases[k] || k];
   async function change(changes) {
     if (waiting.current || host.state.busyBySession.get()[id] || !state) return;
     waiting.current = true;
@@ -174,23 +167,38 @@ function Control({ id }) {
     fail("");
     let picked = false;
     try {
-      if (
-        changes.executor &&
-        changes.executor !== "neon" &&
-        state.effort === "xhigh"
-      )
-        changes = { ...changes, effort: "high" };
+      for (const [field, dial] of [
+        ["lead", "lead_effort"],
+        ["executor", "effort"],
+      ]) {
+        if (!changes[field]) continue;
+        const levels = lookup(changes[field])?.efforts;
+        if (!levels?.length) throw Error("Model unavailable. Reopen the menu.");
+        if (!levels.includes(state[dial]))
+          changes = {
+            ...changes,
+            [dial]: levels.includes("high") ? "high" : levels[0],
+          };
+      }
       const v = { ...state, ...changes };
       if (
         v.enabled &&
         (changes.enabled || changes.lead || changes.lead_effort)
       ) {
-        const [, provider, model] =
-          v.lead === "qwen" ? await localQwen(id) : choices[v.lead];
+        const selected = lookup(v.lead);
+        if (!selected || !lookup(v.executor))
+          throw Error("Choose available models for both roles.");
+        const { provider, model } = selected;
         if (!alive.current || host.state.busyBySession.get()[id]) return;
         const result = await host.request("session.model", {
           session_id: id,
-          payload: { provider, model, reasoning: v.lead_effort },
+          payload: {
+            provider,
+            model,
+            ...(v.lead_effort === "default"
+              ? {}
+              : { reasoning: v.lead_effort }),
+          },
         });
         if (
           !result?.ok ||
@@ -362,7 +370,7 @@ function Control({ id }) {
       ],
     });
   }
-  const pair = `${choices[state.lead][0]} ${caps(state.lead_effort)} → ${choices[state.executor][0]} ${caps(state.effort)}`;
+  const pair = `${short(state.lead)} ${caps(state.lead_effort)} → ${short(state.executor)} ${caps(state.effort)}`;
   const toggle = (field, label) =>
     h(
       "button",
@@ -370,42 +378,104 @@ function Control({ id }) {
         type: "button",
         role: "switch",
         "aria-checked": state[field],
-        disabled: blocked,
+        disabled: blocked || (!state.enabled && !catalog),
         onClick: () => change({ [field]: !state[field] }),
       },
       label,
     );
-  const pick = (field, label, options) =>
+  const role = (name, key, eff) => {
+    const value = state[key],
+      current = lookup(value),
+      alias = catalog?.aliases[value] || value;
+    const items = Object.entries(catalog?.models || {}).filter(
+      ([k]) => key !== "lead" || k !== "neon",
+    );
+    const groups = new Map();
+    for (const [k, v] of items) {
+      if (!groups.has(v.provider)) groups.set(v.provider, []);
+      groups.get(v.provider).push([k, v]);
+    }
+    return h(
+      "div",
+      { className: "ho-role" },
+      h(
+        "strong",
+        { className: "ho-label" },
+        name,
+        current && h("small", null, current.name),
+      ),
+      h(
+        "select",
+        {
+          "aria-label": name + " model",
+          title: current ? `${current.provider}/${current.model}` : value,
+          value: alias,
+          disabled: blocked || !catalog,
+          onChange: (e) => change({ [key]: e.target.value }),
+        },
+        !current &&
+          h(
+            "option",
+            { value: alias, disabled: true },
+            catalog ? "Unavailable: " + value : "Loading…",
+          ),
+        ...Array.from(groups, ([provider, rows]) =>
+          h(
+            "optgroup",
+            { key: provider, label: rows[0][1].name },
+            ...rows.map(([k, v]) =>
+              h(
+                "option",
+                { value: k, key: k },
+                k === "neon" ? "Gemini 4 Neon" : v.model,
+              ),
+            ),
+          ),
+        ),
+      ),
+      h(
+        "select",
+        {
+          "aria-label": name + " effort",
+          value: state[eff],
+          disabled: blocked || !current,
+          onChange: (e) => change({ [eff]: e.target.value }),
+        },
+        ...[...new Set([...(current?.efforts || []), state[eff]])].map((k) =>
+          h(
+            "option",
+            { value: k, key: k, disabled: !current?.efforts.includes(k) },
+            caps(k),
+          ),
+        ),
+      ),
+    );
+  };
+  const limit = state.hermes_children;
+  const limitField = h(
+    "label",
+    { className: "ho-role ho-limit" },
+    h("strong", null, "Max concurrent children"),
     h(
       "select",
       {
-        "aria-label": label,
-        value: state[field],
+        "aria-label": "Max concurrent children",
+        value: state.children ?? "",
         disabled: blocked,
-        onChange: (e) => change({ [field]: e.target.value }),
+        onChange: (e) => change({ children: Number(e.target.value) || null }),
       },
-      ...options.map((k) =>
-        h("option", { value: k, key: k }, fullName[k] || caps(k)),
+      h("option", { value: "" }, `Hermes default (${limit})`),
+      state.children > limit &&
+        h(
+          "option",
+          { value: state.children, disabled: true },
+          `${state.children} (limited to ${limit})`,
+        ),
+      ...Array.from({ length: Math.min(limit || 0, 64) }, (_, i) =>
+        h("option", { value: i + 1, key: i + 1 }, i + 1),
       ),
-    );
-  const role = (name, key, eff) =>
-    h(
-      "div",
-      { className: "ho-role" },
-      h("strong", null, name),
-      pick(
-        key,
-        name + " model",
-        Object.keys(choices).filter((k) => key !== "lead" || k !== "neon"),
-      ),
-      pick(
-        eff,
-        name + " effort",
-        state[key] === "neon"
-          ? ["low", "medium", "high", "xhigh"]
-          : ["low", "medium", "high"],
-      ),
-    );
+    ),
+  );
   return h(
     "div",
     {
@@ -501,8 +571,11 @@ function Control({ id }) {
           },
           "Reset position",
         ),
-      state.enabled && role("Orchestrator", "lead", "lead_effort"),
-      state.enabled && role("Executor", "executor", "effort"),
+      (state.enabled || (catalog && !lookup(state.lead))) &&
+        role("Orchestrator", "lead", "lead_effort"),
+      (state.enabled || (catalog && !lookup(state.executor))) &&
+        role("Executor", "executor", "effort"),
+      state.enabled && limitField,
       busy && h("p", null, "Wait for the current turn to finish."),
       error && h("div", { role: "alert" }, error),
     ),

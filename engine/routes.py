@@ -23,36 +23,119 @@ DEFAULT = {
 }
 
 
-def local_route(providers):
-    matches = set()
-    for item in providers or []:
-        if not isinstance(item, dict):
+def providers():
+    from hermes_cli.inventory import build_models_payload, load_picker_context
+
+    return build_models_payload(
+        load_picker_context(),
+        explicit_only=True,
+        include_unconfigured=False,
+        for_picker=True,
+        probe_custom_providers=False,
+        probe_current_custom_provider=False,
+        non_blocking_catalogs=True,
+        capabilities=True,
+        pricing=False,
+        featured=False,
+    )["providers"]
+
+
+def ceiling():
+    from agent.subagents.config import _get_max_concurrent_children
+
+    return _get_max_concurrent_children()
+
+
+def catalog():
+    options = {}
+    for row in providers():
+        if not isinstance(row, dict):
             continue
-        name, models = item.get("name"), item.get("models")
+        slug = row.get("slug")
         if (
-            not isinstance(name, str)
-            or not name.strip()
-            or not isinstance(models, (dict, list))
+            not isinstance(slug, str)
+            or not re.fullmatch(r"[a-zA-Z0-9._:-]+", slug)
+            or slug in ("auto", "moa", "antigravity", "custom")
         ):
             continue
+        models = row.get("models")
+        if not isinstance(models, (dict, list)):
+            continue
         for model in models:
-            if isinstance(model, str) and re.match(
-                r"^qwen[ _-]?4(?:$|[-_ .:/])", model, re.IGNORECASE
+            if (
+                not isinstance(model, str)
+                or not model
+                or len(model) > 400
+                or not model.isprintable()
+                or model != model.strip()
+                or model.casefold() in ("auto", "openrouter/auto")
+                or re.search(r"gemini[-_ ]4[-_ ]neon", model, re.IGNORECASE)
             ):
-                matches.add((f"custom:{name}", model))
-    return next(iter(matches)) if len(matches) == 1 else None
+                continue
+            caps = (row.get("capabilities") or {}).get(model) or {}
+            if caps.get("tools") is False or caps.get("tool_call") is False:
+                continue
+            levels = [
+                s
+                for s in ("low", "medium", "high")
+                if not caps.get("reasoning_efforts") or s in caps["reasoning_efforts"]
+            ]
+            if caps.get("reasoning") is False:
+                levels = ["default"]
+            if not levels:
+                continue
+            options[slug + "/" + model] = {
+                "provider": slug,
+                "model": model,
+                "name": row.get("name") or slug,
+                "efforts": levels,
+            }
+    options["neon"] = {
+        "provider": "antigravity",
+        "model": "gemini-4-neon",
+        "name": "Antigravity CLI",
+        "efforts": ["low", "medium", "high", "xhigh"],
+    }
+    return options
 
 
-def resolve(choice):
-    if choice != "qwen":
-        return MODELS[choice]
-    from hermes_cli.config import load_config_readonly
+def key(choice, options):
+    if choice == "qwen":
+        matches = [
+            k
+            for k, v in options.items()
+            if v["provider"].startswith("custom:")
+            and re.match(r"^qwen[ _-]?4(?:$|[-_ .:/])", v["model"], re.IGNORECASE)
+        ]
+        return matches[0] if len(matches) == 1 else None
+    if choice in ("astra", "opus"):
+        return "/".join(MODELS[choice])
+    return choice
 
-    return local_route(load_config_readonly().get("custom_providers"))
+
+def resolve(choice, effort=None, options=None):
+    if options is None:
+        options = catalog()
+    item = options.get(key(choice, options))
+    if not item or (effort is not None and effort not in item["efforts"]):
+        return None
+    return item["provider"], item["model"]
+
+
+def snapshot(v, ver, hidden, children):
+    cap = ceiling()
+    return dict(
+        v,
+        version=ver,
+        hidden=hidden,
+        children=children,
+        hermes_children=cap,
+        effective_children=min(children or cap, cap),
+    )
 
 
 def validate(v):
-    if set(v) != set(DEFAULT):
+    if not isinstance(v, dict) or set(v) != set(DEFAULT):
         raise ValueError("unknown field")
     for k in ("enabled", "text", "floating"):
         if type(v[k]) is not bool:
@@ -60,12 +143,17 @@ def validate(v):
     for k in ("lead", "executor"):
         if (
             not isinstance(v[k], str)
-            or v[k] not in MODELS
+            or (
+                v[k] not in MODELS
+                and ("/" not in v[k] or len(v[k]) > 640 or not v[k].isprintable())
+            )
             or (k == "lead" and v[k] == "neon")
         ):
             raise ValueError(k)
     for k in ("effort", "lead_effort"):
         if k == "effort" and v["executor"] == "neon" and v[k] == "xhigh":
+            continue
+        if v[k] == "default" and v["executor" if k == "effort" else "lead"] != "neon":
             continue
         if v[k] not in ("low", "medium", "high"):
             raise ValueError(k)
@@ -89,19 +177,27 @@ def load(con, sid):
     )
     # Keep the 0.1.3 JSON shape: that release rejects unknown keys on rollback.
     con.execute("CREATE TABLE IF NOT EXISTS hidden_controls(id TEXT PRIMARY KEY)")
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS policy(id TEXT PRIMARY KEY, ver INTEGER, prefs TEXT, children INTEGER)"
+    )
     row = con.execute(
-        "SELECT ver, prefs, h.id FROM preferences p LEFT JOIN hidden_controls h ON h.id=p.id WHERE p.id=?",
+        "SELECT p.ver,coalesce(x.prefs,p.prefs),h.id,x.children FROM preferences p LEFT JOIN hidden_controls h ON h.id=p.id LEFT JOIN policy x ON p.id=x.id AND p.ver=x.ver WHERE p.id=?",
         (sid,),
     ).fetchone()
     if not row:
-        return 0, DEFAULT.copy(), False
-    return row[0], validate(json.loads(row[1])), row[2] is not None
+        return 0, DEFAULT.copy(), False, None
+    prefs = validate(json.loads(row[1]))
+    # Old Qwen aliases did not record the provider. Never automatically send
+    # work to whichever endpoint happens to be configured after an upgrade.
+    if "qwen" in (prefs["lead"], prefs["executor"]):
+        prefs["enabled"] = prefs["floating"] = False
+    return row[0], prefs, row[2] is not None, row[3]
 
 
 def read(db, sid):
     with closing(sqlite3.connect(db)) as con:
-        ver, v, hidden = load(con, sid)
-        return dict(v, version=ver, hidden=hidden)
+        ver, v, hidden, children = load(con, sid)
+        return snapshot(v, ver, hidden, children)
 
 
 def update(db, sid, version, changes):
@@ -109,9 +205,16 @@ def update(db, sid, version, changes):
         raise ValueError("changes required")
     with closing(sqlite3.connect(db)) as con, con:
         con.execute("BEGIN IMMEDIATE")
-        ver, v, hidden = load(con, sid)
+        ver, v, hidden, children = load(con, sid)
         if type(version) is not int or ver != version:
             raise ValueError("conflict: reopen settings")
+        changes = changes.copy()
+        if "children" in changes:
+            children = changes.pop("children")
+            if children is not None and (
+                type(children) is not int or not 1 <= children <= ceiling()
+            ):
+                raise ValueError("children")
         if "hidden" in changes:
             changes = changes.copy()
             hidden = changes.pop("hidden")
@@ -124,8 +227,39 @@ def update(db, sid, version, changes):
             else:
                 con.execute("DELETE FROM hidden_controls WHERE id=?", (sid,))
         result = validate(v | changes)
+        if changes.get("enabled") or set(changes) & {
+            "lead",
+            "executor",
+            "lead_effort",
+            "effort",
+        }:
+            options = catalog()
+            for role, dial in [("lead", "lead_effort"), ("executor", "effort")]:
+                if not result["enabled"] and not {role, dial} & set(changes):
+                    continue
+                token = key(result[role], options)
+                if (
+                    token not in options
+                    or result[dial] not in options[token]["efforts"]
+                ):
+                    raise ValueError("Unavailable model or effort. Use /orch models.")
+                if result[role] == "qwen":
+                    result[role] = token
+        # Legacy readers must not activate another model on downgrade.
+        legacy = result
+        if any(result[k] not in MODELS for k in ("lead", "executor")) or "default" in (
+            result["lead_effort"],
+            result["effort"],
+        ):
+            legacy = dict(
+                DEFAULT, enabled=False, text=result["text"], pos=result["pos"]
+            )
         con.execute(
             "INSERT OR REPLACE INTO preferences VALUES(?,?,?)",
-            (sid, ver + 1, json.dumps(result, allow_nan=False)),
+            (sid, ver + 1, json.dumps(legacy, allow_nan=False)),
         )
-        return dict(result, version=ver + 1, hidden=hidden)
+        con.execute(
+            "INSERT OR REPLACE INTO policy VALUES(?,?,?,?)",
+            (sid, ver + 1, json.dumps(result, allow_nan=False), children),
+        )
+        return snapshot(result, ver + 1, hidden, children)

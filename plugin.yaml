@@ -1,5 +1,5 @@
 name: hermes-orchestrator
-version: 0.1.4
-description: Per-chat orchestration with /orch commands and optional Desktop controls
+version: 0.2.0
+description: Supervise parallel tasks with per-chat model routing and optional Desktop controls
 provides_tools: [orch_status, orch_execute]
 provides_hooks: [pre_llm_call, pre_tool_call]

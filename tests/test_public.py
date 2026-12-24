@@ -12,9 +12,16 @@ def test_desktop_entry_points_match():
     )
 
 
-def test_local_route_is_unambiguous():
-    provider = {"name": "Example", "models": {"qwen4-mini": {}, "other": {}}}
-    assert routes.local_route([provider]) == ("custom:Example", "qwen4-mini")
-    assert routes.local_route([]) is None
-    assert routes.local_route([provider, dict(provider, name="Other")]) is None
-    assert routes.local_route([dict(provider, models={"qwen40": {}})]) is None
+def test_local_route_is_unambiguous(monkeypatch):
+    provider = {
+        "slug": "custom:example",
+        "name": "Example",
+        "models": {"qwen4-mini": {}, "other": {}},
+    }
+    rows = [provider]
+    monkeypatch.setattr(routes, "providers", lambda: rows)
+    assert routes.resolve("qwen") == ("custom:example", "qwen4-mini")
+    rows.append(dict(provider, slug="custom:other"))
+    assert not routes.resolve("qwen")
+    rows[:] = [dict(provider, models={"qwen40": {}})]
+    assert not routes.resolve("qwen")

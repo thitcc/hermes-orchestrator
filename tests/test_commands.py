@@ -150,7 +150,7 @@ def test_route_validation_and_conflict(chat, idle, monkeypatch):
             ("custom:test", "qwen4") if model == "qwen" else routes.MODELS[model]
         ),
     )
-    assert "Qwen Low" in call("qwen low neon xhigh")
+    assert "custom:studio/Qwen4-Demo Low" in call("qwen low neon xhigh")
 
     def stale(*args):
         raise ValueError("conflict")
@@ -177,3 +177,15 @@ def test_distinguish_saved_pair_from_native_model(chat, idle, monkeypatch):
     assert "paused" in call("opus low astra high")
     assert len(events) == 3
     assert "paused" not in call("off")
+
+
+def test_children_and_catalog(chat, idle, monkeypatch):
+    call, db, _ = chat
+    monkeypatch.setattr(routes, "ceiling", lambda: 4, raising=False)
+    assert "Hermes default (4)" in call("status")
+    assert "children: 2" in call("children 2")
+    assert "Hermes default (4)" in call("children default")
+    assert "custom:studio/Qwen4-Demo" in call("models qwen")
+    assert "custom:studio/Qwen4-Demo" in call("custom:studio/Qwen4-Demo low neon high")
+    assert routes.read(db, "local-a")["lead"] == "custom:studio/Qwen4-Demo"
+    assert "custom:studio/Qwen4-Demo" in call("status")

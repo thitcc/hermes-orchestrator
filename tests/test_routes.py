@@ -53,3 +53,62 @@ def test_route(tmp_path):
 
         assert sorted(pool.map(write_one, ["astra", "opus"])) == [0, 1]
     assert snap["executor"] == "astra" and r.read(db, a)["executor"] == "opus"
+
+
+def test_catalog_and_pinned_preferences(tmp_path, monkeypatch):
+    from engine import routes as r
+
+    assert hasattr(r, "catalog")
+    data = [
+        {
+            "slug": "custom:studio",
+            "name": "GPU Host",
+            "models": ["Qwen4-Demo", "other"],
+        },
+        {"slug": "anthropic", "models": ["claude-opus-5-6[1m]"]},
+    ]
+    monkeypatch.setattr(r, "providers", lambda: data)
+    assert not r.resolve("opus") and r.resolve("qwen") == (
+        "custom:studio",
+        "Qwen4-Demo",
+    )
+    db = tmp_path / "prefs"
+    monkeypatch.setattr(r, "ceiling", lambda: 4)
+    out = r.update(db, "a", 0, {"lead": "qwen", "children": 3, "enabled": True})
+    assert out["lead"] == "custom:studio/Qwen4-Demo" and out["effective_children"] == 3
+    data[0]["slug"] = "custom:changed"
+    assert not r.resolve(out["lead"])
+    monkeypatch.setattr(r, "ceiling", lambda: 2)
+    assert r.read(db, "a")["effective_children"] == 2
+    for bad in [0, True, 3, 1.5]:
+        with pytest.raises(ValueError):
+            r.update(db, "a", 1, {"children": bad})
+    assert r.update(db, "a", 1, {"children": None})["children"] is None
+    assert r.read(db, "b")["version"] == 0
+    with pytest.raises(ValueError):
+        r.update(db, "a", 2, {"lead": "unknown/Model"})
+
+
+def test_unpinned_legacy_route_requires_confirmation(tmp_path):
+    import json
+    import sqlite3
+    from contextlib import closing
+
+    from engine import routes as r
+
+    db = tmp_path / "legacy"
+    with closing(sqlite3.connect(db)) as con, con:
+        con.execute(
+            "CREATE TABLE preferences(id TEXT PRIMARY KEY,ver INTEGER NOT NULL,prefs TEXT NOT NULL)"
+        )
+        con.execute(
+            "INSERT INTO preferences VALUES(?,?,?)",
+            ("a", 1, json.dumps(dict(r.DEFAULT, enabled=True, executor="qwen"))),
+        )
+    assert not r.read(db, "a")["enabled"]
+    again = r.update(db, "a", 1, {"enabled": True})
+    assert again["enabled"] and again["executor"] == "custom:studio/Qwen4-Demo"
+    with closing(sqlite3.connect(db)) as con:
+        assert not json.loads(
+            con.execute("SELECT prefs FROM preferences").fetchone()[0]
+        )["enabled"]

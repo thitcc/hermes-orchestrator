@@ -27,10 +27,26 @@ def test_native_worker(tmp_path, monkeypatch):
         ]
     }
     (tmp_path / "config.yaml").write_text(yaml.safe_dump(config))
-    assert routes.resolve("qwen") == ("custom:Example", model)
+    assert routes.resolve("qwen") == ("custom:example", model)
     seen = []
 
+    restricted = []
+
     def no_inference(self, *a, **kw):
+        if seen:
+            from agent.tool_snapshot import refresh_agent_mcp_tools
+
+            initial = self.valid_tool_names.copy()
+            refresh_agent_mcp_tools(self, content_aware=True)
+            restricted.append(
+                (
+                    initial,
+                    self.session_id,
+                    native.reader_denied(self.session_id, "write_file"),
+                    native.reader_denied(self.session_id, "read_file"),
+                )
+            )
+
         seen.append(
             (
                 self.model,
@@ -64,6 +80,11 @@ def test_native_worker(tmp_path, monkeypatch):
         assert (
             len(seen) == 1 and seen[0][3]["effort"] == "low" and ":18993" in seen[0][-1]
         )
+        batch = native.execute(parent, "analysis", "qwen", "low", readers=True)
+        assert batch.get("ok") and restricted, batch
+        names, sid, deny, allow = restricted[0]
+        assert names == {"read_file", "search_files"} and deny and not allow
+        assert not native.reader_denied(sid, "write_file")
         assert parent.reasoning_config["effort"] == "high"
     finally:
         parent.close()
