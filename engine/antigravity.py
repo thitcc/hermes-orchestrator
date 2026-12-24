@@ -6,6 +6,7 @@ import re
 import selectors
 import shutil
 import signal
+import stat
 import subprocess
 import time
 from collections.abc import Callable
@@ -92,21 +93,142 @@ def _unique_fields(pairs):
     return value
 
 
+def valid_targets(files):
+    return (
+        isinstance(files, list)
+        and 1 <= len(files) <= 32
+        and all(
+            isinstance(f, str)
+            and 0 < len(f) <= 512
+            and f.isprintable()
+            and f not in (".", "..")
+            and not Path(f).is_absolute()
+            and not re.match(r"[a-zA-Z]:", f)
+            and not any(c in f for c in "*?[]")
+            and ".." not in Path(f).parts
+            and Path(f).as_posix() == f
+            and "\\" not in f
+            for f in files
+        )
+        and len(set(files)) == len(files)
+    )
+
+
+def project_files(root, files):
+    """Check validated relative targets without following project symlinks."""
+    for name in files:
+        current = root
+        try:
+            parts = Path(name).parts
+            for i, part in enumerate(parts):
+                current = current / part
+                mode = current.lstat().st_mode
+                expected = stat.S_ISREG if i == len(parts) - 1 else stat.S_ISDIR
+                if not expected(mode):
+                    return False
+        except FileNotFoundError:
+            # The executor must still confirm the required read.
+            continue
+        except OSError:
+            return False
+    return True
+
+
 class _Stream:
     """Valida o init ao recebê-lo; nunca repassa os eventos de ferramentas."""
 
-    def __init__(self, slug, effort, cwd, read_only, supervisor):
+    def __init__(self, slug, effort, cwd, read_only, supervisor, required_files=None):
         self.slug, self.effort, self.cwd = slug, effort, str(cwd)
         # agy 1.6.3 reports request-review even with accept-edits via --settings.
         self.modes = (
             ("request-review",) if read_only else ("request-review", "accept-edits")
         )
         self.supervisor = supervisor
+        self.invalid_at = None
+        self.read_only = read_only
         self.tool_error = False
+        self.read_errors = 0
+        self.read_seen = False
+        self.required = frozenset(required_files or ())
+        self.missing = set(self.required)
         self.started = False
         self.result = None
 
+    def _read_path(self, payload):
+        info = payload.get("tool_info")
+        if (
+            not self.read_only
+            or payload.get("tool_name") != "read_file"
+            or not isinstance(info, dict)
+            or info.get("name") != "read_file"
+        ):
+            return None
+        params = info.get("parameters")
+        raw = params.get("Path") if isinstance(params, dict) else None
+        if (
+            not isinstance(raw, str)
+            or not raw.isprintable()
+            or not 0 < len(raw) <= 4096
+        ):
+            return None
+        root = Path(self.cwd)
+        target = root / raw
+        if not target.is_relative_to(root) or ".." in target.parts or target == root:
+            return None
+        try:
+            if target.resolve() != target:
+                return None
+        except (OSError, RuntimeError):
+            return None
+        return target.relative_to(root).as_posix()
+
+    def _observe(self, payload):
+        state = payload.get("state")
+        if state not in ("DONE", "ERROR"):
+            return
+        info = payload.get("tool_info")
+        if state == "DONE" and isinstance(info, dict) and info.get("error"):
+            self.tool_error = True
+            return
+        path = self._read_path(payload)
+        if path:
+            info = payload["tool_info"]
+            if state == "DONE":
+                self.read_seen = True
+                self.missing.discard(path)
+                return
+            error = info.get("error")
+            if (
+                state == "ERROR"
+                and path not in self.required
+                and isinstance(error, dict)
+                and error.get("type") == "TOOL_ERROR"
+                and error.get("message")
+                in ("file does not exist", "path is a directory, not a file")
+            ):
+                self.read_errors += 1
+                return
+        if state == "ERROR":
+            self.tool_error = True
+
+    def diagnostics(self, category):
+        return {
+            "category": category,
+            "recoverable": category == "exploratory_read",
+            "exploratory_errors": self.read_errors,
+            "unconfirmed_targets": len(self.missing),
+        }
+
     def accept(self, line):
+        try:
+            self._frame(line)
+        except (ValueError, RecursionError):
+            # Never accept the result after corruption. Allow a short, fixed
+            # drain for an exit status, route change or denial already in flight.
+            if self.invalid_at is None:
+                self.invalid_at = time.monotonic()
+
+    def _frame(self, line):
         if not line.strip():
             return
         event = json.loads(line.decode("utf-8"), object_pairs_hook=_unique_fields)
@@ -140,11 +262,38 @@ class _Stream:
             self.result = payload
             self.supervisor.advance("exit", self.supervisor.updates)
         elif kind == "step_update":
-            if payload.get("state") == "ERROR" and payload.get("tool_name"):
-                self.tool_error = True
+            self._observe(payload)
             self.supervisor.advance("execution", self.supervisor.updates + 1)
         else:
             self.supervisor.advance("execution")
+
+
+def _check_denials(result):
+    if result is not None:
+        denied = result.get("denied_actions", [])
+        if not isinstance(denied, list):
+            raise ValueError
+        if denied:
+            # Never echo command arguments, paths or arbitrary tool names.
+            tools = sorted(
+                {
+                    item["display_name"]
+                    for item in denied
+                    if isinstance(item, dict)
+                    and item.get("display_name")
+                    in ("Bash", "Read", "Edit", "Write", "Glob", "Grep", "WebFetch")
+                }
+            )
+            label = ": " + ", ".join(tools) if tools else ""
+            raise _Rejected(
+                "permission_denied",
+                f"Permissão negada pelo agy em modo não interativo{label}. Recusas: {len(denied)}. "
+                "Confira o projeto antes de tentar novamente.",
+            )
+
+
+def _fallback(errors):
+    return re.search(rb"\bfall(?:ing)?\s*back\b", errors, re.IGNORECASE)
 
 
 def _run(argv, cwd, supervisor, stream=None, *, file_store=False):
@@ -171,11 +320,23 @@ def _run(argv, cwd, supervisor, stream=None, *, file_store=False):
             consumed = 0
             data = bytearray()
             errors = bytearray()
+
+            def remaining():
+                left = supervisor.remaining()
+                if stream and stream.invalid_at is not None:
+                    left = min(left, stream.invalid_at + 0.5 - time.monotonic())
+                    if left <= 0:
+                        if _fallback(errors):
+                            _mismatch()
+                        _check_denials(stream.result)
+                        raise ValueError
+                return left
+
             with selectors.DefaultSelector() as pipes:
                 pipes.register(proc.stdout, selectors.EVENT_READ, data)
                 pipes.register(proc.stderr, selectors.EVENT_READ, errors)
                 while pipes.get_map():
-                    for key, _ in pipes.select(min(0.2, supervisor.remaining())):
+                    for key, _ in pipes.select(min(0.2, remaining())):
                         supervisor.remaining()
                         chunk = os.read(key.fd, 16384)
                         if not chunk:
@@ -199,7 +360,7 @@ def _run(argv, cwd, supervisor, stream=None, *, file_store=False):
             # EOF não garante saída. WNOWAIT mantém o PID reservado até killpg.
             flags = os.WEXITED | os.WNOHANG | os.WNOWAIT
             while not os.waitid(os.P_PID, proc.pid, flags):
-                time.sleep(min(0.01, supervisor.remaining()))
+                time.sleep(min(0.01, remaining()))
         finally:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -207,7 +368,7 @@ def _run(argv, cwd, supervisor, stream=None, *, file_store=False):
                 pass
             status = proc.wait()
         supervisor.remaining()
-        if stream and re.search(rb"\bfall(?:ing)?\s*back\b", errors, re.IGNORECASE):
+        if stream and _fallback(errors):
             _mismatch()
         if argv[1:] == ["login", "--status"] and status == 1:
             return status, "", b"not signed in" in errors.lower()
@@ -245,6 +406,7 @@ def execute(
     effort: str,
     timeout: int | None = None,
     read_only: bool = False,
+    required_files: list[str] | None = None,
     cancel: Event | None = None,
     progress: Callable[[str, int], None] | None = None,
 ) -> dict:
@@ -257,6 +419,12 @@ def execute(
         return _failure("invalid_effort", "Use low, medium, high ou xhigh.")
     if type(read_only) is not bool:
         return _failure("invalid_read_only", "read_only deve ser booleano.")
+    if required_files is not None and (
+        not read_only or not valid_targets(required_files)
+    ):
+        return _failure(
+            "invalid_review", "Use relative project file names for a read-only review."
+        )
     if timeout is not None and (type(timeout) is not int or not 1 <= timeout <= 3600):
         return _failure(
             "invalid_timeout", "Timeout deve ser nulo ou inteiro de 1 a 3600 segundos."
@@ -291,6 +459,10 @@ def execute(
         return _failure(
             "invalid_workdir",
             "Informe um diretório de projeto absoluto e acessível, sem links.",
+        )
+    if required_files and not project_files(cwd, required_files):
+        return _failure(
+            "invalid_review", "Use project files, not directories or links."
         )
     slug = "gemini-4-neon-" + effort
     supervisor = _Supervisor(timeout, cancel, progress)
@@ -341,37 +513,24 @@ def execute(
             "--sandbox",
             "--no-server",
         ]
-        stream = _Stream(slug, effort, cwd, read_only, supervisor)
+        stream = _Stream(slug, effort, cwd, read_only, supervisor, required_files)
         status, _, notice = _run(argv, cwd, supervisor, stream, file_store=file_store)
         result = stream.result
-        if result is not None:
-            denied = result.get("denied_actions", [])
-            if not isinstance(denied, list):
-                raise ValueError
-            if denied:
-                # Never echo command arguments, paths or arbitrary tool names.
-                tools = sorted(
-                    {
-                        item["display_name"]
-                        for item in denied
-                        if isinstance(item, dict)
-                        and item.get("display_name")
-                        in ("Bash", "Read", "Edit", "Write", "Glob", "Grep", "WebFetch")
-                    }
-                )
-                label = ": " + ", ".join(tools) if tools else ""
-                return _failure(
-                    "permission_denied",
-                    f"Permissão negada pelo agy em modo não interativo{label}. Recusas: {len(denied)}. "
-                    "Confira o projeto antes de tentar novamente.",
-                )
+        _check_denials(result)
         if status:
             return _failure("cli_error", f"agy terminou com código {status}.")
-        if stream.tool_error:
-            return _failure(
+        if stream.invalid_at is not None:
+            raise ValueError
+        if stream.tool_error or (stream.read_errors and not stream.read_seen):
+            failure = _failure(
                 "tool_error",
                 "O agy informou falha de ferramenta. Confira os artefatos antes de repetir.",
             )
+            if read_only:
+                failure["read_diagnostics"] = stream.diagnostics(
+                    "tool_failure" if stream.tool_error else "no_confirmed_reads"
+                )
+            return failure
         if result is None:
             raise ValueError
         output = result.get("response")
@@ -379,6 +538,33 @@ def execute(
             return _failure("task_failed", "agy não concluiu a tarefa com SUCCESS.")
         if not isinstance(output, str) or not output.strip():
             raise ValueError
+        if stream.missing or (stream.read_errors and not stream.required):
+            return dict(
+                _failure(
+                    "review_required",
+                    "Verify required reads before using the candidate review.",
+                ),
+                review=output,
+                read_diagnostics=stream.diagnostics(
+                    "unconfirmed_target" if stream.missing else "undeclared_targets"
+                ),
+                model=slug,
+                effort=effort,
+                read_errors=stream.read_errors,
+            )
+        if stream.read_errors:
+            return {
+                "ok": True,
+                "output": output,
+                "error": "",
+                "model": slug,
+                "effort": effort,
+                "status": "completed_with_warnings",
+                "read_diagnostics": stream.diagnostics("exploratory_read"),
+                "diagnostics": notice,
+                "read_errors": stream.read_errors,
+                "warning": "Required reads confirmed; additional paths were missing or directories. Validate the review.",
+            }
         return {
             "ok": True,
             "output": output,

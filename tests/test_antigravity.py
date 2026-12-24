@@ -95,6 +95,129 @@ class ExecutorTest(unittest.TestCase):
         self.fixture("edit_mode")
         self.assertEqual(self.call(read_only=True)["code"], "route_mismatch")
 
+    def test_broken_frames_do_not_hide_exit_or_fallback(self):
+        for case, code in [
+            ("broken_cli", "cli_error"),
+            ("broken_fallback", "route_mismatch"),
+            ("broken_route", "route_mismatch"),
+            ("broken_deny", "permission_denied"),
+            ("stuck_after_denial", "permission_denied"),
+            ("broken_stuck", "invalid_output"),
+        ]:
+            with self.subTest(case=case):
+                self.fixture(case)
+                r = self.call(timeout=3, read_only=True)
+                assert r.get("code") == code and not r["output"], r
+
+    def test_review_never_assumes_an_unknown_target_is_optional(self):
+        self.fixture("review_optional")
+        r = self.call(read_only=True)
+        assert not r["ok"] and not r["output"] and r.get("review") == "Concluído."
+        assert r["code"] == "review_required" and "private" not in str(r)
+        assert self.call()["code"] == "tool_error"
+
+    def test_only_confirmed_review_targets_allow_warnings(self):
+        for case in ("review_optional", "review_dir"):
+            self.fixture(case)
+            r = self.call(read_only=True, required_files=["main.txt"])
+            assert (
+                r["ok"]
+                and r["status"] == "completed_with_warnings"
+                and r["output"] == "Concluído."
+            )
+            assert r["read_errors"] == (2 if case == "review_dir" else 1)
+            assert r["warning"] and "private" not in str(r)
+            assert r["diagnostics"] is False
+        for case, code in [
+            ("review_bad", "tool_error"),
+            ("review_mixed", "tool_error"),
+            ("review_outside", "tool_error"),
+            ("review_denied", "permission_denied"),
+            ("review_empty", "invalid_output"),
+            ("review_failure", "task_failed"),
+            ("review_fallback", "route_mismatch"),
+            ("review_none", "tool_error"),
+        ]:
+            with self.subTest(case=case):
+                self.fixture(case)
+                r = self.call(read_only=True, required_files=["main.txt"])
+                assert (
+                    not r["ok"]
+                    and r.get("code") == code
+                    and not r["output"]
+                    and "review" not in r
+                )
+        self.fixture("review_optional")
+        r = self.call(read_only=True, required_files=["main.txt", "private.txt"])
+        assert (
+            r.get("code") == "tool_error"
+            and "review" not in r
+            and "private" not in str(r)
+        )
+        self.fixture("review_clean")
+        r = self.call(read_only=True, required_files=["other.txt"])
+        assert not r["ok"] and r["code"] == "review_required"
+        assert self.call(required_files=["main.txt"])["code"] == "invalid_review"
+        for group in [
+            ["../other"],
+            ["/absolute"],
+            ["./foo"],
+            [""],
+            ["."],
+            ["a//b"],
+            ["*.txt"],
+            ["C:/a.py"],
+            ["file"] * 2,
+            [],
+            True,
+        ]:
+            assert (
+                self.call(read_only=True, required_files=group)["code"]
+                == "invalid_review"
+            )
+
+    def test_sanitized_review_diagnostics(self):
+        for case, category, recoverable in [
+            ("review_optional", "exploratory_read", True),
+            ("review_mixed", "tool_failure", False),
+            ("review_none", "no_confirmed_reads", False),
+            ("review_clean", "unconfirmed_target", False),
+        ]:
+            with self.subTest(case=case):
+                self.fixture(case)
+                r = self.call(
+                    read_only=True,
+                    required_files=[
+                        "other.txt" if case == "review_clean" else "main.txt"
+                    ],
+                )
+                assert r.get("read_diagnostics") == {
+                    "category": category,
+                    "recoverable": recoverable,
+                    "exploratory_errors": int(case != "review_clean"),
+                    "unconfirmed_targets": int(case in ("review_clean", "review_none")),
+                }
+                assert "private" not in str(r) and "main.txt" not in str(r)
+
+    def test_contradictory_reads_never_return_content(self):
+        for case in ("review_conflict", "review_after_done"):
+            with self.subTest(case=case):
+                self.fixture(case)
+                r = self.call(read_only=True, required_files=["main.txt"])
+                assert (
+                    not r["ok"]
+                    and r.get("code") == "tool_error"
+                    and "review" not in r
+                    and not r["output"]
+                )
+
+    def test_reject_nonfile_targets_before_launch(self):
+        (self.project / "folder").mkdir()
+        (self.project / "link").symlink_to(self.root)
+        for path in ("folder", "link/file"):
+            r = self.call(read_only=True, required_files=[path])
+            assert r.get("code") == "invalid_review"
+
     def test_soft_tool_error(self):
         self.fixture("tool_error")
         assert self.call().get("code") == "tool_error"
@@ -169,17 +292,47 @@ if scenario == 'empty': result['response'] = ''
 if scenario == 'no_denials': result['denied_actions'] = []
 if scenario == 'bad_denials': result['denied_actions'] = 'not a list'
 if scenario == 'malformed': print('not-json')
+if scenario.startswith('broken_'):
+    print('not-json',flush=True)
+    if scenario=='broken_fallback': print('falling back to another model',file=sys.stderr)
+    if scenario in ('broken_cli','broken_fallback'):sys.exit(2)
+    if scenario=='broken_route':result['fallback']=True
+    if scenario=='broken_deny':result['denied_actions']=[{}]
+    if scenario=='broken_stuck':time.sleep(12)
 if scenario == 'notice': print('permission denied: segredo', file=sys.stderr)
 if scenario != 'duplicate': print(json.dumps(dict(event='init', init=init)), flush=True)
 if scenario == 'slow_fallback': time.sleep(12)
+if scenario=='stuck_after_denial':
+    print('not-json')
+    result['denied_actions']=[{}]
 if scenario in ('timeout_work', 'long_run'):
     print(json.dumps(dict(event='step_update',step_update={'tool_name':'private','state':'ACTIVE'})),flush=True)
     if scenario == 'timeout_work': time.sleep(12)
+if scenario.startswith('review_'):
+    def step(name, path, error=None):
+        info=dict(name=name,parameters={'Path':os.path.join(os.getcwd(),path)})
+        if error:info['error']={'type':'TOOL_ERROR','message':error}
+        else:info['output']='1 lines, 10 bytes'
+        print(json.dumps(dict(event='step_update',step_update={'tool_name':name,'state':'ERROR' if error else 'DONE','tool_info':info})))
+    if scenario not in ('review_none','review_conflict'):step('read_file','main.txt')
+    if scenario in ('review_conflict','review_after_done'):
+        info=dict(name='read_file',parameters={'Path':os.path.join(os.getcwd(),'main.txt')},error={'type':'TOOL_ERROR','message':'file does not exist'})
+        print(json.dumps(dict(event='step_update',step_update={'tool_name':'read_file','state':'DONE','tool_info':info})))
+    if scenario not in ('review_clean','review_conflict'):step('read_file','private.txt','file does not exist')
+    if scenario=='review_bad':step('read_file','file','permission denied')
+    if scenario=='review_dir':step('read_file','folder','path is a directory, not a file')
+    if scenario=='review_outside':step('read_file','../outside','file does not exist')
+    if scenario=='review_mixed':step('write_file','file','file does not exist')
+    if scenario=='review_denied':result['denied_actions']=[{}]
+    if scenario=='review_empty':result['response']=''
+    if scenario=='review_failure':result['status']='ERROR'
+    if scenario=='review_fallback':result['fallback']=True
 if scenario=='tool_error':print(json.dumps(dict(event='step_update',step_update={'tool_name':'run_command','state':'ERROR'})))
 if scenario == 'many':
     for _ in range(400):print(json.dumps(dict(event='step_update',step_update={'details':'x'*4096})))
 print(json.dumps(dict(event='step_update', step_update={'tool_info': 'privado'})))
 print(json.dumps(dict(event='result', result=result)), flush=True)
+if scenario=='stuck_after_denial': time.sleep(12)
 if scenario == 'hang_exit':
     os.close(1)
     os.close(2)
