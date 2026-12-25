@@ -12,3 +12,7 @@ export const useComposerSession = () => ({
   sessionId: window.sid,
   storedSessionId: window.sid,
 });
+// The light fixture has no scheduler. The real ChatBar exercises the SDK query client.
+export const queryClient = {};
+export const useQuery = () => ({ data: [], refetch: () => {} });
+export const writeClipboardText = (text) => navigator.clipboard.writeText(text);

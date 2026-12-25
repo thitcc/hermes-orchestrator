@@ -6,7 +6,8 @@ const { test, expect } = require("@playwright/test"),
 const root = path.resolve(__dirname, "../..");
 test("real ChatBar", async ({ page }, info) => {
   test.setTimeout(70000);
-  let errors = [];
+  const errors = [],
+    picks = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (e) => {
     if (e.type() === "error") console.log("CONSOLE", e.text().slice(0, 130));
@@ -28,8 +29,10 @@ test("real ChatBar", async ({ page }, info) => {
   await page.exposeFunction("rpc", async (name, p) => {
     if (name === "session.model") {
       expect(p.session_id).toBe("portal-composer-alignment");
+      picks.push(p.payload);
       return { ok: true };
     }
+    if (name === "plugin.hermes-orchestrator.activity") return { jobs: [] };
     expect(name).toBe("plugin.hermes-orchestrator.settings");
     return JSON.parse(
       execFileSync("python", [path.join(__dirname, "rpc.py")], {
@@ -67,14 +70,54 @@ test("real ChatBar", async ({ page }, info) => {
         }),
       ),
     );
-    if (process.env.HO_CAPTURE)
+    if (process.env.HO_CAPTURE) {
+      await page.mouse.move(0, 0);
+      const focused = await page.evaluateHandle(() => document.activeElement);
+      await focused.evaluate((el) => el?.blur());
       await page.screenshot({
         path: path.join(
           process.env.HO_CAPTURE,
           info.project.name + name + ".png",
         ),
       });
+      if (["menu", "catalog"].includes(name))
+        await page.locator(".ho-panel:visible").screenshot({
+          path: path.join(
+            process.env.HO_CAPTURE,
+            `${info.project.name}-${name}.png`,
+          ),
+        });
+      await focused.evaluate((el) => el?.focus({ preventScroll: true }));
+      await focused.dispose();
+    }
   };
+  const mobile = info.project.name === "mobile";
+  const press = (target) => (mobile ? target.tap() : target.click());
+  const panel = page.locator(".ho-panel:visible");
+  const button = (name) => panel.getByRole("button", { name, exact: true });
+  const native = page.locator("[data-slot=portal-composer-model-slot] button");
+  await expect(native).toHaveCount(2);
+  const original = await native.allTextContents();
+  await page.evaluate(() => {
+    const key = "hermes.desktop.favorite-models";
+    localStorage.setItem(
+      key,
+      JSON.stringify([
+        "openai-codex::gpt-6.3-astra",
+        "anthropic::claude-opus-5-6[1m]",
+        "custom:studio::Qwen4-Demo",
+      ]),
+    );
+    window.favoriteWrites = [];
+    for (const name of ["setItem", "removeItem", "clear"]) {
+      const fn = Storage.prototype[name];
+      Storage.prototype[name] = function (...args) {
+        if (args[0] === key || name === "clear")
+          window.favoriteWrites.push(name);
+        return fn.apply(this, args);
+      };
+    }
+  });
   await snap("base");
   const model = await page
       .locator("[data-slot=portal-composer-model-slot]")
@@ -87,8 +130,61 @@ test("real ChatBar", async ({ page }, info) => {
     .getByRole("switch", { name: "Enable for this chat" })
     .click({ timeout: 2400 });
   await expect(btn).toHaveAttribute("aria-pressed", "true");
+  const centered = await button("Decrease").evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const glyph = range.getBoundingClientRect(),
+      box = el.getBoundingClientRect();
+    return Math.abs(glyph.x + glyph.width / 2 - box.x - box.width / 2);
+  });
+  expect(centered).toBeLessThan(1);
   await snap("menu");
-  await page.getByRole("switch", { name: "Float control" }).click();
+  const draft = page.locator("[data-slot=composer-rich-input]");
+  await press(button("Executor model"));
+  const search = panel.getByRole("searchbox");
+  await expect(search).toBeFocused();
+  await expect(panel.getByRole("group", { name: "Favorites" })).toBeVisible();
+  await expect(panel).toBeInViewport({ ratio: 1 });
+  expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+  if (mobile) {
+    const row = panel
+      .getByRole("group", { name: "Favorites" })
+      .getByText("Qwen4-Demo");
+    expect(
+      (await row.locator("..").boundingBox()).height,
+    ).toBeGreaterThanOrEqual(44);
+  }
+  await page.mouse.move(1, 1);
+  await snap("catalog");
+  await search.fill("Claude");
+  await search.press("Shift+Enter");
+  await expect(search).toBeFocused();
+  await search.press("ArrowDown");
+  await page.keyboard.press("Shift+Enter");
+  await expect(panel.getByText("claude-opus-5-6[1m]")).toHaveCount(2);
+  await snap("providers");
+  await press(panel.getByTitle("anthropic/claude-opus-5-6[1m]"));
+  await expect(button("Executor model")).toHaveAttribute(
+    "title",
+    "anthropic/claude-opus-5-6[1m]",
+  );
+  await expect(button("Leader model")).toHaveText("gpt-6.3-astra");
+  await press(button("Executor effort"));
+  await press(button("Off"));
+  await expect(button("Executor effort")).toHaveText("Off");
+  await press(button("Executor model"));
+  await search.fill("Neon");
+  await search.press("Enter");
+  await expect(button("Executor effort")).toHaveText("High");
+  await press(button("Decrease"));
+  await expect(panel.getByLabel("Maximum parallel executors")).toHaveText("9");
+  await press(button("Increase"));
+  await expect(panel.getByText("Hermes default")).toBeVisible();
+  expect(picks).toHaveLength(1);
+  expect(await native.allTextContents()).toEqual(original);
+  await page.getByRole("switch", { name: "Floating control" }).click();
   await expect(btn).toHaveText("Astra High → Neon High");
   await page.keyboard.press("Escape");
   await snap("float");
@@ -100,7 +196,8 @@ test("real ChatBar", async ({ page }, info) => {
   await expect(
     page.getByRole("switch", { name: "Show model names and effort" }),
   ).toBeVisible();
-  await page.getByLabel("Executor effort").selectOption("xhigh");
+  await press(button("Executor effort"));
+  await press(button("XHigh"));
   await expect(btn).toHaveText("Astra High → Neon XHigh");
   await snap("xhigh");
   const visibility = async (hidden) =>
@@ -118,6 +215,8 @@ test("real ChatBar", async ({ page }, info) => {
         payload: { version: saved.version },
       });
     }, hidden);
+  await press(button("Leader model"));
+  await expect(search).toBeFocused();
   await visibility(true);
   await expect(btn).toHaveCount(0);
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -129,6 +228,20 @@ test("real ChatBar", async ({ page }, info) => {
   await expect(btn).toHaveText("Astra High → Neon XHigh");
   await expect(btn).toHaveAttribute("aria-expanded", "false");
   await btn.click();
-  await expect(page.getByLabel("Executor effort")).toHaveValue("xhigh");
+  await expect(button("Executor effort")).toHaveText("XHigh");
+  await press(button("Close"));
+  await expect(btn).toBeFocused();
+  await expect(draft).toBeVisible();
+  await draft.fill("Keep this draft");
+  await press(btn);
+  await press(button("Leader model"));
+  await search.fill("neon");
+  await expect(panel.getByText("No matching models.")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(button("Leader model")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(btn).toBeFocused();
+  await expect(draft).toContainText("Keep this draft");
+  expect(await page.evaluate(() => window.favoriteWrites)).toEqual([]);
   expect(errors).toEqual([]);
 });

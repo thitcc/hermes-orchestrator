@@ -25,6 +25,7 @@ def session(tmp_path, monkeypatch):
         )
     )
     parent = NS(
+        activity=handlers["activity"],
         _delegate_depth=0,
         provider="openai-codex",
         model="gpt-6.3-astra",
@@ -327,3 +328,212 @@ def test_review_rejects_directory_before_admission(session, monkeypatch):
             tasks=["one", "two"], read_only=True, required_files=[["a.py"], [path]]
         )
         assert "error" in result and "job_id" not in result and not sent
+
+
+def test_activity_is_metadata_only(session, monkeypatch):
+    change, call, _, parent, _ = session
+    change(enabled=True, children=1)
+    monkeypatch.setattr(
+        plugin,
+        "neon",
+        lambda **kw: {
+            "ok": True,
+            "output": "private result",
+            "warning": "optional file missing",
+        },
+    )
+    job = call(goal="private goal", read_only=True)["job_id"]
+    change(children=2, executor="astra")
+    assert parent.activity({}, session_id="b") == {"jobs": []}
+    assert "error" in parent.activity({"session_id": "b"}, session_id="a")
+    snapshot = parent.activity({}, session_id="a")
+    assert "private" not in str(snapshot) and "missing" not in str(snapshot)
+    (batch,) = snapshot["jobs"]
+    assert batch["job_id"] == job and batch["state"] == "complete"
+    assert batch["limit"] == batch["total"] == batch["completed"] == 1
+    assert batch["lead_effort"] == batch["effort"] == "high"
+    assert batch["lead"] == "GPT-6.3 Astra" and batch["executor"] == "neon"
+    (row,) = batch["items"]
+    assert (
+        row["state"] == "warning"
+        and row["index"] == 0
+        and row["title"]
+        and row["stage"]
+    )
+    assert batch["elapsed_ms"] >= row["elapsed_ms"] >= 0
+    assert batch["activity_ms"] >= 0 and row["activity_ms"] >= 0
+    assert "child_session_id" not in row
+
+
+def test_activity_detail_public_projection(session, monkeypatch):
+    change, call, _, parent, tmp = session
+    change(enabled=True)
+
+    def execute(**kw):
+        kw["progress"]("login", 0)
+        kw["progress"]("execution", 1)
+        return {
+            "ok": True,
+            "output": "<think>HIDDEN</think>Answer\nAuthorization: Bearer ***",
+            "warning": "Optional read",
+            "reasoning": "HIDDEN",
+            "review": "HIDDEN",
+            "messages": ["HIDDEN"],
+        }
+
+    monkeypatch.setattr(plugin, "neon", execute)
+    goal = "Review README\nAPI_KEY=PRIVATE123token"
+    job = call(goal=goal, read_only=True)["job_id"]
+    args = {"action": "detail", "job_id": job, "index": 0}
+    assert "error" in parent.activity(args, session_id="b")
+    for bad in (
+        {"index": True},
+        {"index": -1},
+        {"index": 1},
+        {"job_id": []},
+        {"job_id": "unknown"},
+        {"action": "other"},
+        {"scope": "a"},
+    ):
+        assert "error" in parent.activity(dict(args, **bad), session_id="a")
+    detail = parent.activity(args, session_id="a")
+    assert set(detail) == {"goal", "prompt", "output", "error", "events"}
+    assert detail["goal"].startswith("Review README")
+    assert detail["prompt"].startswith("Read-only code review.") and detail[
+        "prompt"
+    ].endswith(detail["goal"])
+    assert "Answer" in detail["output"] and detail["error"] == "Optional read"
+    assert all(
+        bad not in str(detail) for bad in ("PRIVATE123token", "HIDDEN", str(tmp))
+    )
+    assert [e["stage"] for e in detail["events"]] == [
+        "Processing",
+        "Checking CLI login",
+        "CLI update",
+        "Warning",
+    ]
+    assert all(set(e) == {"elapsed_ms", "stage"} for e in detail["events"])
+    assert (
+        b"Review README"
+        not in (tmp / "profile/orchestrator/receipts.sqlite3").read_bytes()
+    )
+
+
+def test_activity_stop_preserves_slot_and_result(session, monkeypatch):
+    from threading import Event
+
+    from engine import jobs
+
+    change, call, _, parent, _ = session
+    change(enabled=True, children=1)
+    release, started, signalled = Event(), Event(), Event()
+    seen = []
+
+    def execute(**kw):
+        seen.append(kw["goal"])
+        if kw["goal"] == "one":
+            started.set()
+            assert kw["cancel"].wait(5)
+            signalled.set()
+            assert release.wait(5)
+        return {"ok": True, "output": "late completion"}
+
+    monkeypatch.setattr(plugin, "neon", execute)
+    monkeypatch.setattr(jobs, "window", lambda: 0.05)
+    jid = call(tasks=["one", "two", "three"], read_only=True)["job_id"]
+
+    def stop(i, sid="a", **kw):
+        return parent.activity(
+            dict(action="stop", job_id=jid, index=i, **kw), session_id=sid
+        )
+
+    try:
+        assert started.wait(2)
+        for bad in (None, False, 1.0, -1, 3):
+            assert "error" in stop(bad)
+        assert "error" in stop(0, "b") and "error" in stop(0, session_id="b")
+        assert not signalled.is_set()
+        assert stop(1) == {"job_id": jid, "index": 1, "state": "cancelled"}
+        assert stop(0) == {"job_id": jid, "index": 0, "state": "stopping"}
+        assert signalled.wait(2)
+        snap = parent.activity({}, session_id="a")["jobs"][0]
+        assert [x["state"] for x in snap["items"]] == [
+            "stopping",
+            "cancelled",
+            "queued",
+        ]
+        assert all(x["elapsed_ms"] == 0 for x in snap["items"][1:])
+        assert seen == ["one"] and call(job_id=jid)["active"] == 1
+    finally:
+        release.set()
+    monkeypatch.setattr(jobs, "window", lambda: 3)
+    final = call(job_id=jid)
+    assert not final["ok"] and final["state"] == "complete" and final["completed"] == 3
+    assert seen == ["one", "three"]
+    assert final["results"][0]["output"] == "late completion"
+    assert final["results"][1] == {"ok": False, "code": "cancelled"}
+    assert stop(0) == {"job_id": jid, "index": 0, "state": "completed"}
+
+
+def test_queued_work_observes_parent_interruption(session, monkeypatch):
+    from threading import Event
+
+    from engine import jobs
+
+    change, call, _, parent, _ = session
+    change(enabled=True, children=1)
+    release, started = Event(), Event()
+    seen = []
+
+    def worker(**kw):
+        seen.append(kw["goal"])
+        started.set()
+        release.wait(5)
+        return {"ok": True, "output": "done"}
+
+    monkeypatch.setattr(plugin, "neon", worker)
+    monkeypatch.setattr(jobs, "window", lambda: 0.05)
+    try:
+        job = call(tasks=["first", "second"], read_only=True)["job_id"]
+        assert started.wait(2)
+        parent._interrupt_requested = True
+    finally:
+        release.set()
+    # Do not issue a join: parent interruption during a join cancels the entire batch.
+    import time
+
+    for _ in range(100):
+        (batch,) = parent.activity({}, session_id="a")["jobs"]
+        if batch["completed"] == 2:
+            break
+        time.sleep(0.01)
+    assert batch["job_id"] == job and seen == ["first"]
+    assert [r["state"] for r in batch["items"]] == ["completed", "interrupted"]
+
+
+def test_public_titles_are_optional_scoped_and_not_part_of_admission(
+    session, monkeypatch
+):
+    change, call, _, parent, _ = session
+    change(enabled=True)
+    monkeypatch.setattr(plugin, "neon", lambda **kw: {"ok": True, "output": "ok"})
+    goals = ["private first", "private second"]
+    for titles in (
+        ["One"],
+        ["One", ""],
+        [False, "Two"],
+        ["One", "Two\nmore"],
+        ["One", "x" * 97],
+        "ab",
+        None,
+    ):
+        assert "error" in call(tasks=goals, titles=titles, read_only=True)
+    result = call(
+        tasks=goals, titles=["Review routes", "Inspect token=private"], read_only=True
+    )
+    assert result.get("ok"), result
+    assert call(tasks=goals, read_only=True)["job_id"] == result["job_id"]
+    snapshot = parent.activity({}, session_id="a")
+    assert "private" not in str(snapshot)
+    assert snapshot["jobs"][0]["items"][0]["title"] == "Review routes"
+    assert not parent.activity({}, session_id="b")["jobs"]

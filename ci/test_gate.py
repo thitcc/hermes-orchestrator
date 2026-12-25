@@ -27,9 +27,11 @@ class Coverage(unittest.TestCase):
                     }
                 ],
             }
-            for f in ("control.spec.cjs", "native.spec.cjs")
+            for f in ("control.spec.cjs", "native.spec.cjs", "activity.spec.cjs")
         ]
         chromium({"suites": suites})
+        with self.assertRaises(ValueError):
+            chromium({"suites": suites[:2]})
         case = suites[-1]["specs"][0]["tests"][-1]
         for status in ("skipped", "flaky"):
             case["status"] = status

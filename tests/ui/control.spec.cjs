@@ -5,9 +5,7 @@ const { test, expect } = require("@playwright/test"),
   os = require("node:os"),
   { execFileSync } = require("node:child_process");
 const root = path.resolve(__dirname, "../..");
-test("one control; scoped settings, drag and refusal", async ({
-  page,
-}, info) => {
+async function setup(page, info) {
   const mobile = info.project.name === "mobile";
   const env = {
     ...process.env,
@@ -20,13 +18,16 @@ test("one control; scoped settings, drag and refusal", async ({
     ),
   };
   let picks = [],
-    deny = false;
+    deny = false,
+    outage = false;
   await page.exposeFunction("rpc", async (name, p) => {
     if (name === "session.model") {
       picks.push(p);
       return deny ? { confirm_required: true } : { ok: true };
     }
+    if (name === "plugin.hermes-orchestrator.activity") return { jobs: [] };
     expect(name).toBe("plugin.hermes-orchestrator.settings");
+    if (p.catalog && outage) return { error: "offline" };
     return JSON.parse(
       execFileSync("python", [path.join(__dirname, "rpc.py")], {
         env,
@@ -44,11 +45,14 @@ test("one control; scoped settings, drag and refusal", async ({
       .split(path.delimiter)
       .filter(Boolean),
   }).outputFiles[0].text;
+  await page.route("http://127.0.0.1/fixture", (route) =>
+    route.fulfill({
+      path: path.join(__dirname, "fixture.html"),
+      contentType: "text/html",
+    }),
+  );
   const open = async (sid) => {
-    await page.goto("about:blank");
-    await page.setContent(
-      fs.readFileSync(path.join(__dirname, "fixture.html"), "utf8"),
-    );
+    await page.goto("http://127.0.0.1/fixture");
     await page.evaluate((id) => (window.sid = id), sid);
     await page.addScriptTag({ content: bundle });
     await expect(btn).toBeEnabled();
@@ -58,6 +62,423 @@ test("one control; scoped settings, drag and refusal", async ({
     flip = (name) => page.getByRole("switch", { name }).click(),
     tap = () => (mobile ? btn.tap() : btn.click()),
     stable = () => expect(page.locator("[data-saving=true]")).toHaveCount(0);
+  const button = (name) => menu.getByRole("button", { name, exact: true });
+  const press = (target) => (mobile ? target.tap() : target.click());
+  return {
+    mobile,
+    env,
+    picks,
+    offline: (value) => {
+      outage = value;
+    },
+    refuse: () => {
+      deny = true;
+    },
+    allow: () => {
+      deny = false;
+    },
+    open,
+    btn,
+    menu,
+    flip,
+    tap,
+    stable,
+    button,
+    press,
+  };
+}
+
+test("role catalog groups by provider, sorts by release and preserves exact identity", async ({
+  page,
+}, info) => {
+  const { open, tap, flip, button, press, menu, stable, picks } = await setup(
+    page,
+    info,
+  );
+  await open("groups");
+  await tap();
+  await flip("Enable for this chat");
+  const leader = button("Leader model"),
+    executor = button("Executor model");
+  await expect(leader).toHaveText("gpt-6.3-astra");
+  await expect(executor).toHaveText("Gemini 4 Neon");
+  await press(leader);
+  await expect(menu).toHaveAccessibleName("Select leader");
+  await expect(menu.locator("button[aria-expanded]")).toHaveText([
+    /Anthropic/,
+    /Claude Code/,
+    /Codex/,
+    /Local Models/,
+  ]);
+  await expect(menu.locator("button[aria-expanded=true]")).toHaveText(/Codex/);
+  await expect(menu.getByText(/Neon|Antigravity/i)).toHaveCount(0);
+  await press(menu.getByRole("button", { name: /^Local Models/ }));
+  const local = menu.getByRole("group", { name: "Local Models" });
+  await expect(local.locator("button[aria-pressed]")).toHaveText([
+    /Qwen4-Demo.*Mar 2026/,
+    /Alpha.*Jan 2026/,
+    /Beta.*Jan 2026/,
+    "atlas",
+    "other",
+    "zed",
+  ]);
+  await press(local.getByText("Qwen4-Demo"));
+  await stable();
+  await expect(leader).toHaveText("Qwen4-Demo");
+  await expect(leader).toBeFocused();
+  expect(picks.at(-1).payload).toEqual({
+    provider: "custom:studio",
+    model: "Qwen4-Demo",
+    reasoning: "high",
+  });
+  await press(executor);
+  await expect(menu).toHaveAccessibleName("Select executor");
+  await expect(menu.locator("button[aria-expanded=true]")).toHaveText(
+    /Antigravity CLI/,
+  );
+  for (const name of [/^Anthropic/, /^Claude Code/])
+    await press(menu.getByRole("button", { name }));
+  const same = menu.getByText("claude-opus-5-6[1m]");
+  await expect(same).toHaveCount(2);
+  await press(same.first());
+  await stable();
+  await expect(executor).toHaveAttribute(
+    "title",
+    "anthropic/claude-opus-5-6[1m]",
+  );
+  await expect(leader).toHaveText("Qwen4-Demo");
+  expect(picks).toHaveLength(2);
+  await press(executor);
+  await page.keyboard.press("Escape");
+  await expect(executor).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+});
+
+test("search opens only matching groups and restores folds; keyboard selects without submitting", async ({
+  page,
+}, info) => {
+  const { open, tap, flip, button, press, menu, stable, picks } = await setup(
+    page,
+    info,
+  );
+  await open("keyboard");
+  await tap();
+  await flip("Enable for this chat");
+  await press(button("Leader model"));
+  const search = menu.getByRole("searchbox", { name: "Search" });
+  await expect(search).toBeFocused();
+  await press(menu.getByRole("button", { name: /^Codex/ }));
+  await press(menu.getByRole("button", { name: /^Local Models/ }));
+  await search.fill("nÉon");
+  await expect(menu.getByText("No matching models.")).toBeVisible();
+  await press(button("Clear filters"));
+  await expect(search).toBeFocused();
+  await expect(menu.locator("button[aria-expanded=true]")).toHaveText(
+    /Local Models/,
+  );
+  await search.fill("  ClÁuDe  ");
+  await expect(menu.getByText("claude-opus-5-6[1m]")).toHaveCount(2);
+  await search.press("ArrowUp");
+  const subscription = menu.getByTitle(
+    "claude-subscription-directsdk-experimental/claude-opus-5-6[1m]",
+  );
+  await expect(subscription).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(menu.getByTitle("anthropic/claude-opus-5-6[1m]")).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Enter");
+  await stable();
+  await expect(button("Leader model")).toHaveAttribute(
+    "title",
+    "claude-subscription-directsdk-experimental/claude-opus-5-6[1m]",
+  );
+  await press(button("Executor model"));
+  await search.fill("custom:studio");
+  await search.press("Enter");
+  await stable();
+  await expect(button("Executor model")).toHaveText("Qwen4-Demo");
+  expect(picks).toHaveLength(2);
+});
+
+test("read-only compatible favorites follow Desktop order and combine with provider and search", async ({
+  page,
+}, info) => {
+  const { open, tap, flip, button, press, menu, stable } = await setup(
+    page,
+    info,
+  );
+  await open("favorites");
+  const ids = [
+    "antigravity::gemini-4-neon",
+    "custom:studio::Beta",
+    "anthropic::claude-opus-5-6[1m]",
+    "custom:studio::Beta",
+    "missing::Beta",
+  ];
+  await page.evaluate(
+    (ids) =>
+      localStorage.setItem(
+        "hermes.desktop.favorite-models",
+        JSON.stringify(ids),
+      ),
+    ids,
+  );
+  await tap();
+  await flip("Enable for this chat");
+  await press(button("Leader model"));
+  const pin = menu.getByRole("group", { name: "Favorites" });
+  await expect(pin.locator("button[aria-pressed]")).toHaveText([
+    /Beta.*Local Models/,
+    /claude-opus.*Anthropic/,
+  ]);
+  await expect(menu.locator("button[aria-expanded]").first()).toHaveText(
+    /Favorites/,
+  );
+  await expect(menu.locator("button[aria-expanded=true]")).toHaveCount(2);
+  const provider = menu.getByRole("combobox", { name: "Provider" });
+  await expect(provider.locator("option")).toHaveText([
+    "All providers",
+    "Anthropic",
+    "Claude Code (subscription)",
+    "Codex",
+    "Local Models",
+  ]);
+  await provider.selectOption("custom:studio");
+  await expect(pin).toHaveCount(0);
+  const only = button("Favorites only");
+  await press(only);
+  await expect(only).toHaveAttribute("aria-pressed", "true");
+  await expect(menu.getByRole("group").locator("button")).toHaveText([/Beta/]);
+  await menu.getByRole("searchbox").fill("alpha");
+  await expect(menu.getByText("No matching models.")).toBeVisible();
+  await press(button("Clear filters"));
+  await expect(provider).toHaveValue("");
+  await expect(only).toHaveAttribute("aria-pressed", "false");
+  await press(button("Back"));
+  await press(button("Executor model"));
+  await expect(pin.locator("button[aria-pressed]").first()).toHaveText(
+    /Gemini 4 Neon.*Antigravity/,
+  );
+  await press(pin.getByText("Beta"));
+  await stable();
+  await expect(button("Executor model")).toHaveText("Beta");
+  expect(
+    await page.evaluate(() =>
+      JSON.parse(localStorage.getItem("hermes.desktop.favorite-models")),
+    ),
+  ).toEqual(ids);
+});
+
+test("Off and Default are distinct; only leader effort switches the chat model", async ({
+  page,
+}, info) => {
+  const { open, tap, flip, button, press, menu, stable, picks } = await setup(
+    page,
+    info,
+  );
+  await open("levels");
+  await tap();
+  await flip("Enable for this chat");
+  await expect(button("Leader effort")).toBeVisible();
+  await press(button("Leader effort"));
+  await expect(menu).toHaveAccessibleName("Effort · gpt-6.3-astra");
+  await press(button("XHigh"));
+  await stable();
+  expect(picks.at(-1).payload.reasoning).toBe("xhigh");
+  await expect(button("Leader effort")).toBeFocused();
+  await press(button("Leader model"));
+  await menu.getByRole("searchbox").fill("Qwen4-Demo");
+  await menu.getByRole("searchbox").press("Enter");
+  await stable();
+  await expect(button("Leader effort")).toHaveText("High");
+  await press(button("Leader effort"));
+  await press(button("Off"));
+  await stable();
+  expect(picks.at(-1).payload.reasoning).toBe("none");
+  await press(button("Leader model"));
+  await menu.getByRole("searchbox").fill("other");
+  await menu.getByRole("searchbox").press("Enter");
+  await stable();
+  await expect(button("Leader effort")).toHaveText("Default");
+  expect(picks.at(-1).payload).toEqual({
+    provider: "custom:studio",
+    model: "other",
+  });
+  await press(button("Executor effort"));
+  await expect(button("High")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await stable();
+  await expect(button("Executor effort")).toHaveText("XHigh");
+  expect(picks).toHaveLength(5);
+});
+
+test("unavailable saved effort needs explicit repair before switching the chat", async ({
+  page,
+}, info) => {
+  const { open, tap, flip, button, press, menu, stable, picks } = await setup(
+    page,
+    info,
+  );
+  await open("changed-levels");
+  await tap();
+  await expect(button("Leader effort")).toHaveText("High");
+  await expect(menu.getByText(/Unavailable effort: High/)).toBeVisible();
+  await flip("Enable for this chat");
+  await expect(menu.getByRole("alert")).toBeVisible();
+  await stable();
+  expect(picks).toHaveLength(0);
+  await press(button("Leader effort"));
+  await press(button("Default"));
+  await stable();
+  await flip("Enable for this chat");
+  await expect(button("Leader effort")).toHaveText("Default");
+  expect(picks.map((p) => p.payload)).toEqual([
+    { model: "gpt-6.3-astra", provider: "openai-codex" },
+  ]);
+});
+
+test("reopening after a catalog outage recovers even if Desktop favorites are unreadable", async ({
+  page,
+}, info) => {
+  const { open, tap, flip, button, press, menu, offline } = await setup(
+    page,
+    info,
+  );
+  await open("recovery");
+  offline(true);
+  await tap();
+  await expect(menu.getByRole("alert")).toContainText("Catalog unavailable");
+  await expect(menu.getByRole("switch")).toBeDisabled();
+  await press(button("Close"));
+  offline(false);
+  await tap();
+  await expect(menu.getByRole("switch")).toBeEnabled();
+  await expect(menu.getByRole("alert")).toHaveCount(0);
+  await flip("Enable for this chat");
+  for (const value of [
+    null,
+    "{",
+    '["other::Qwen4-Demo"]',
+    '["antigravity::gemini-4-neon"]',
+    "blocked",
+  ]) {
+    await page.evaluate((value) => {
+      if (value === "blocked") {
+        Object.defineProperty(window, "localStorage", {
+          get() {
+            throw new Error("Denied");
+          },
+        });
+      } else if (value)
+        localStorage.setItem("hermes.desktop.favorite-models", value);
+    }, value);
+    await press(button("Leader model"));
+    await expect(menu.getByRole("combobox")).toBeVisible();
+    await expect(menu.getByText(/Favorites/)).toHaveCount(0);
+    await press(button("Back"));
+  }
+});
+
+test("providers with identical labels and long model IDs stay distinguishable on narrow screens", async ({
+  page,
+}, info) => {
+  const { open, tap, flip, button, press, menu, stable, picks } = await setup(
+    page,
+    info,
+  );
+  await page.setViewportSize({ width: 320, height: 480 });
+  await open("similar");
+  await tap();
+  await flip("Enable for this chat");
+  await press(button("Leader model"));
+  const provider = menu.getByRole("combobox");
+  await expect(provider.locator('option[value="custom:lab"]')).toHaveText(
+    "Local Models · custom:lab",
+  );
+  await menu.getByRole("searchbox").fill("qwen");
+  await expect(
+    menu.getByRole("group", { name: "Local Models · custom:studio" }),
+  ).toBeVisible();
+  await expect(
+    menu.getByRole("group", { name: "Local Models · custom:lab" }),
+  ).toBeVisible();
+  await menu.getByRole("searchbox").fill("long-model");
+  const id = "unusually-long-model-name-".repeat(5);
+  await press(menu.getByTitle("custom:lab/" + id));
+  await stable();
+  await expect(menu.getByText("Local Models · custom:lab")).toBeVisible();
+  await expect(button("Leader model")).toHaveAttribute(
+    "title",
+    "custom:lab/" + id,
+  );
+  expect(picks.at(-1).payload.model).toBe(id);
+  expect(await menu.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+});
+
+test("parallel limit saves per chat, honors the ceiling and returns to inheritance", async ({
+  page,
+}, info) => {
+  const { open, tap, flip, button, stable, press, menu } = await setup(
+    page,
+    info,
+  );
+  await open("limit");
+  await tap();
+  await expect(
+    menu.getByText("Only the session model will respond."),
+  ).toBeVisible();
+  await flip("Enable for this chat");
+  const value = menu.getByLabel("Maximum parallel executors", { exact: true });
+  const up = button("Increase"),
+    down = button("Decrease");
+  await expect(value).toHaveText("3");
+  await expect(up).toBeDisabled();
+  await expect(menu.getByText("Hermes default")).toBeVisible();
+  for (const n of [2, 1]) {
+    await press(down);
+    await stable();
+    await expect(value).toHaveText(String(n));
+  }
+  await expect(down).toBeDisabled();
+  await expect(menu.getByText("Hermes limit: 3")).toBeVisible();
+  await open("limit");
+  await tap();
+  await expect(value).toHaveText("1");
+  for (const n of [2, 3]) {
+    await press(up);
+    await stable();
+    await expect(value).toHaveText(String(n));
+  }
+  await expect(menu.getByText("Hermes default")).toBeVisible();
+  const saved = await page.evaluate(() =>
+    window.rpc("plugin.hermes-orchestrator.settings", { session_id: "limit" }),
+  );
+  expect(saved.children).toBeNull();
+});
+
+test("one control; scoped settings, drag and refusal", async ({
+  page,
+}, info) => {
+  test.setTimeout(90000);
+  const {
+    mobile,
+    env,
+    picks,
+    refuse,
+    allow,
+    open,
+    btn,
+    menu,
+    flip,
+    tap,
+    stable,
+    button,
+    press,
+  } = await setup(page, info);
   await open("local-a");
   await expect(btn).toHaveCount(1);
   await expect(btn).toHaveAttribute("aria-pressed", "false");
@@ -72,34 +493,8 @@ test("one control; scoped settings, drag and refusal", async ({
     provider: "openai-codex",
     reasoning: "high",
   });
-  await expect(
-    page.locator('[aria-label="Orchestrator model"] option[value=neon]'),
-  ).toHaveCount(0);
   await expect(page.getByText("Show model names and effort")).toHaveCount(0);
-  await expect(
-    page.getByLabel("Orchestrator model").locator("option:checked"),
-  ).toHaveText("gpt-6.3-astra");
-  await expect(
-    page.getByLabel("Executor model").locator("option:checked"),
-  ).toHaveText("Gemini 4 Neon");
-  await expect(
-    page
-      .getByLabel("Orchestrator model")
-      .locator("optgroup[label='Claude Code (subscription)'] option"),
-  ).toHaveText("claude-opus-5-6[1m]");
-  await expect(
-    page
-      .getByLabel("Orchestrator model")
-      .locator("optgroup[label='Anthropic'] option"),
-  ).toHaveText("claude-opus-5-6[1m]");
-  const children = page.getByLabel("Max concurrent children");
-  await expect(children.locator("option:checked")).toHaveText(
-    "Hermes default (10)",
-  );
-  await children.selectOption("2");
-  await stable();
-  await expect(children).toHaveValue("2");
-  await flip("Float control");
+  await flip("Floating control");
   await expect(btn).toHaveText("Astra High → Neon High");
   await flip("Show model names and effort");
   await expect(btn).toHaveText("");
@@ -138,45 +533,42 @@ test("one control; scoped settings, drag and refusal", async ({
   await expect(btn).toHaveAttribute("aria-pressed", "true");
   expect(Math.abs((await btn.boundingBox()).y - 197)).toBeLessThan(3);
   await tap();
-  await expect(children).toHaveValue("2");
-  await children.selectOption("");
-  await stable();
   await flip("Show model names and effort");
   await stable();
-  const level = page.getByLabel("Executor effort");
-  await expect(level.locator('option[value="xhigh"]')).toHaveText("XHigh", {
-    timeout: 2000,
-  });
-  await expect(
-    page.getByLabel("Orchestrator effort").locator('option[value="xhigh"]'),
-  ).toHaveCount(0);
-  await level.selectOption("xhigh");
+  await press(button("Executor effort"));
+  await expect(menu.getByRole("button", { pressed: true })).toHaveText("High");
+  await expect(button("Off")).toHaveCount(0);
+  await expect(button("Default")).toHaveCount(0);
+  await press(button("XHigh"));
   await expect(btn).toHaveText("Astra High → Neon XHigh");
-  await stable();
-  await page.getByLabel("Executor model").selectOption("astra");
-  await expect(btn).toHaveText("Astra High → Astra High");
-  await expect(level.locator('option[value="xhigh"]')).toHaveCount(0);
-  await stable();
-  await page.getByLabel("Executor model").selectOption("neon");
-  await stable();
-  await page.getByLabel("Executor effort").selectOption("low");
+  const model = async (role, query) => {
+    await press(button(role + " model"));
+    const input = menu.getByRole("searchbox");
+    await input.fill(query);
+    await input.press("Enter");
+    await stable();
+  };
+  await model("Executor", "Qwen4-Demo");
+  await expect(btn).toHaveText("Astra High → Qwen4-Demo High");
+  await press(button("Executor effort"));
+  await expect(button("XHigh")).toHaveCount(0);
+  await press(button("Back"));
+  await model("Executor", "neon");
+  await press(button("Executor effort"));
+  await press(button("Low"));
   await expect(btn).toHaveText("Astra High → Neon Low");
   expect(picks.length).toBe(1);
-  await page
-    .getByLabel("Orchestrator model")
-    .selectOption("custom:studio/Qwen4-Demo");
-  await stable();
+  await model("Leader", "Qwen4-Demo");
   expect(picks.at(-1).payload).toMatchObject({
     provider: "custom:studio",
     model: "Qwen4-Demo",
   });
-  await page.getByLabel("Orchestrator model").selectOption("astra");
-  await stable();
-  deny = true;
-  await page.getByLabel("Orchestrator model").selectOption("opus");
+  await model("Leader", "astra");
+  refuse();
+  await model("Leader", "Claude Code");
   await expect(page.getByRole("alert")).toBeVisible();
   await expect(btn).toHaveText("Astra High → Neon Low");
-  await flip("Float control");
+  await flip("Floating control");
   await expect(btn).toHaveText("");
   await flip("Enable for this chat");
   await expect(btn).toHaveAttribute("aria-pressed", "false");
@@ -194,19 +586,17 @@ with sqlite3.connect(os.path.join(os.environ['HERMES_HOME'], 'orchestrator', 'pr
     ],
     { env },
   );
-  deny = false;
+  allow();
   const prior = picks.length;
   await open("local-legacy");
   await tap();
-  const legacy = page.getByLabel("Orchestrator model");
-  await expect(legacy.locator("option:checked")).toHaveText(
-    "Unavailable: qwen",
-  );
+  const legacy = button("Leader model");
+  await expect(legacy).toHaveText("Unavailable: qwen");
   await flip("Enable for this chat");
   await expect(page.getByRole("alert")).toBeVisible();
   await stable();
   expect(picks.length).toBe(prior);
-  await legacy.selectOption("custom:studio/Qwen4-Demo");
+  await model("Leader", "Qwen4-Demo");
   await expect(legacy).toBeHidden();
   await stable();
   expect(picks.length).toBe(prior);

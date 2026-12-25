@@ -9,11 +9,11 @@ source_tree=${HERMES_SOURCE:?use um checkout limpo do Hermes compatível com o P
 core=$(git -C "$source_tree" rev-parse HEAD)
 printf 'Hermes: %s\n' "$core"
 lab=$(mktemp -d "$TMPDIR/orch-check.XXXXXXXX")
-mkdir -p "$lab/home/.hermes" "$lab/client"
+mkdir -p "$lab/home/test-profile" "$lab/client"
 git -C "$source_tree" archive "$core" apps/desktop apps/shared scripts package.json pnpm-lock.yaml pnpm-workspace.yaml | tar -x -C "$lab/client"
 python -c 'import pytest; print(pytest.__version__)'  # ambiente de teste do mesmo core
 npm ci --prefix tests/ui --ignore-scripts
-export HOME="$lab/home" TMPDIR="$lab" HERMES_HOME="$lab/home/.hermes" HERMES_RUNTIME_DIR="$lab/run" CI=1
+export HOME="$lab/home" TMPDIR="$lab" HERMES_HOME="$lab/home/test-profile" HERMES_RUNTIME_DIR="$lab/run" CI=1
 export HERMES_DISABLE_LAZY_INSTALLS=1 PYTHONPATH="$project:$source_tree" PYTHONDONTWRITEBYTECODE=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
 python -m pytest -p no:cacheprovider --tb=short -q tests
 python tests/ui/prepare.py "$lab/client"
@@ -32,6 +32,8 @@ HO_NATIVE=60351 QA_DIR="$lab/reports" tests/ui/node_modules/.bin/playwright test
 ```
 
 Sem `HO_NATIVE` roda apenas o cenário leve, sem a cópia do Desktop. Os testes de interface exercitam os dois tamanhos de Chromium. O teste nativo usa `loadRuntimePlugin` e `ChatBar` do checkout. A ponte de teste chama o handler Python real de preferências, mas substitui a rede e a troca de modelo. A autoridade do gateway é exercitada separadamente em `test_rpc.py`. `test_native.py` cria o agente filho real com um provedor customizado de teste e substitui a inferência, com sockets bloqueados. Nenhuma dessas provas valida a assinatura, a comunicação com o modelo nem o uso de franquia.
+
+`activity.spec.cjs` usa o ChatBar real com lotes e respostas RPC controlados. Verifica tarefas em fila e ativas, lote finalizado com o líder ainda ocupado, histórico nativo com a gaveta aberta, troca de conversa, detalhes sob demanda, cópia, confirmação de parada, resposta tardia, correlação dos dois IDs e reinício do cursor da sessão. Não usa um modelo externo. O teste de gateway exercita o processo Python à parte. Não interpretar as capturas de teste como resultados de uma revisão real.
 
 ## Comandos por conversa
 

@@ -17,6 +17,8 @@ A second constraint spans both releases: injecting a new message is privileged.[
 | Project and session isolation | A conflicting working directory or unrelated chat controls another job | `tests/test_dispatch.py`, `tests/test_rpc.py` | Replace workspace reconciliation only with an authoritative per-chat binding. |
 | Supervision | A tool deadline cuts off work, a join starts another child, or cancellation admits queued work | `tests/test_jobs.py`, `test_batch_wait_rejoin` and the loopback gateway suite | Replace polling only if the host can finish once in the same turn without extra permissions. |
 | Desktop | An old unqualified route silently switches provider, or the real composer loses the control | `control.spec.cjs` and `native.spec.cjs` in desktop and mobile-touch Chromium | Remove markup selectors when an SDK slot covers both layouts. Keep the migration case until those records are no longer readable. |
+| Activity | Reconnecting reveals another session, attaches a transcript by title, or revives old history as live work | `activity.spec.cjs` uses the real ChatBar, synthetic jobs and cursor resets; the gateway suite exercises the agent independently | Keep the scoped adapter until public host APIs expose queued and external workers, progress and control under the same authority. |
+| Role picker | Editing a worker switches the parent, changes favorites or allows a CLI-only leader | Desktop route tests and `test_routes.py` | Adopt the full host menu when it restricts choices by role and supports read-only favorites for pointer and keyboard. |
 
 ## Choosing a runtime
 

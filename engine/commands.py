@@ -14,8 +14,12 @@ HELP = """/orch status · /orch on · /orch off
 /orch models [query] [page] — provider/model or astra, opus, qwen; neon executor only.
 /orch children <number|default> · /orch jobs · /orch cancel <id>
 /orch clear <id> — allow a repeat after checking artifacts.
-Effort: use listed levels (default for models without a dial).
+Effort: use listed levels (none = Off; default = inherited for models without a dial).
 Choose the matching chat model and effort in Hermes."""
+
+
+def effort_label(level):
+    return {"none": "Off", "xhigh": "XHigh"}.get(level, level.title())
 
 
 def leader_matches(sid, value, details, options=None):
@@ -27,7 +31,7 @@ def leader_matches(sid, value, details, options=None):
     from gateway.session_policy import policy_for_source
     from hermes_cli.plugin_session import _turn_authority
 
-    from .native import matches
+    from .native import current_effort, matches
 
     authority = _turn_authority()
     live = authority.sessions[sid]
@@ -41,9 +45,9 @@ def leader_matches(sid, value, details, options=None):
         reasoning_config=policy.current_reasoning_config(authority.runner, live.route),
     )
     details.append(
-        f"{agent.provider}/{agent.model} {(agent.reasoning_config or {}).get('effort', 'default')}"
+        f"{agent.provider}/{agent.model} {effort_label(current_effort(agent) or 'default')}"
     )
-    route = routes.resolve(value["lead"], options=options)
+    route = routes.resolve(value["lead"], value["lead_effort"], options)
     if not route:
         return False
     return matches(agent, value["lead"], value["lead_effort"], route=route)
@@ -55,10 +59,29 @@ def label(choice):
     return choice
 
 
+def _route_note(sid, value, options):
+    if options is None:
+        try:
+            options = _catalog()
+        except routes.RouteError:
+            return "\nRoutes unverified. Retry /orch models."
+    for role, dial in routes.ROLES:
+        if not routes.resolve(value[role], value[dial], options):
+            return f"\nDelegation paused. Unavailable {role} model or effort. Check /orch models."
+    matched = None
+    details = []
+    with suppress(Exception):
+        matched = leader_matches(sid, value, details, options)
+    if matched:
+        return ""
+    why = "Delegation paused" if matched is False else "Leader unverified"
+    actual = f" Current: {details[0]}." if details else ""
+    return f"\n{why}.{actual} Select {label(value['lead'])} {effort_label(value['lead_effort'])} manually in Hermes for this chat."
+
+
 def describe(sid, value, options=None):
     pair = " → ".join(
-        f"{label(value[m])} {value[e].title() if value[e] != 'xhigh' else 'XHigh'}"
-        for m, e in routes.ROLES
+        f"{label(value[m])} {effort_label(value[e])}" for m, e in routes.ROLES
     )
     limit = (
         f"Hermes default ({value['hermes_children']})"
@@ -67,16 +90,7 @@ def describe(sid, value, options=None):
     )
     if value["children"] and value["effective_children"] != value["children"]:
         limit += f" (requested {value['children']})"
-    note = ""
-    if value["enabled"]:
-        matched = None
-        details = []
-        with suppress(Exception):
-            matched = leader_matches(sid, value, details, options)
-        if not matched:
-            why = "Delegation paused" if matched is False else "Leader unverified"
-            actual = f" Current: {details[0]}." if details else ""
-            note = f"\n{why}.{actual} Select {label(value['lead'])} {value['lead_effort'].title()} manually in Hermes for this chat."
+    note = _route_note(sid, value, options) if value["enabled"] else ""
     pins = [
         "/".join(routes.MODELS[v]) if routes.MODELS.get(v) else v
         for v in (value["lead"], value["executor"])

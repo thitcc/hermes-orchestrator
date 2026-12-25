@@ -17,7 +17,18 @@ loader = """import source from './orchestrator.js?raw'
 import { loadRuntimePlugin } from '@/contrib/runtime-loader'
 import { host } from '@hermes/plugin-sdk'
 import { emitGatewayEvent } from '@/contrib/events'
+import { $sessionStates } from '@/store/session-states'
+import { setSessionTodos } from '@/store/todos'
+import { setSelectedStoredSessionId } from '@/store/session'
+import { useState } from 'react'
 window.orchEvent=emitGatewayEvent
+const id='portal-composer-alignment'
+window.orchBusy=(busy)=>{
+  setSelectedStoredSessionId(id)
+  $sessionStates.set({[id]:{messages:[],storedSessionId:id,busy}})
+}
+window.orchTasks=()=>setSessionTodos(id,[{id:'1',content:'Review changes',status:'completed'}],1)
+
 host.request=(...args)=>window.rpc(...args)
 loadRuntimePlugin(source,'hermes-orchestrator',{defaultEnabled:true}).then(id=>document.documentElement.dataset.orch=id||'failed')
 """
@@ -31,7 +42,16 @@ body = (
     )
     .replace("'deepseek-v4.1-flash'", "'gpt-6.3-astra'")
     .replace("'deepseek'", "'openai-codex'")
-    .replace("paddingTop: '300px'", "height:'100dvh',paddingTop:'calc(100dvh - 245px)'")
+    .replace(
+        "function Harness() {",
+        "function Harness() { const [sid,setSid]=useState(id);window.orchChat=setSid;",
+    )
+    .replace('sessionId="portal-composer-alignment"', "sessionId={sid}")
+    .replace("<MemoryRouter>", "<MemoryRouter initialEntries={[`/${id}`]}>")
+    .replace(
+        "paddingTop: '300px'",
+        "height:'100dvh',display:'flex',alignItems:'end',paddingBottom:'28px'",
+    )
 )
 with target.open("x") as out:
     out.write(body)

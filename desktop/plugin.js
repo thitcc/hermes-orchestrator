@@ -5,13 +5,24 @@ import {
   useRef,
   useState,
 } from "react";
-import { host, useValue, useComposerSession } from "@hermes/plugin-sdk";
+import {
+  useQuery,
+  queryClient,
+  writeClipboardText,
+  host,
+  useValue,
+  useComposerSession,
+} from "@hermes/plugin-sdk";
 
 const short = (key) =>
   ({ astra: "Astra", opus: "Opus", neon: "Neon", qwen: "Qwen" })[key] ||
   key.split("/").slice(1).join("/");
 const caps = (s) =>
-  s === "xhigh" ? "XHigh" : s.charAt(0).toUpperCase() + s.slice(1);
+  s === "none"
+    ? "Off"
+    : s === "xhigh"
+      ? "XHigh"
+      : s.charAt(0).toUpperCase() + s.slice(1);
 const clamp = (n, max = 1) => Math.min(Math.max(max, 0), Math.max(0, n));
 const css = `
 .ho-root{--ho-surface:var(--ui-bg-elevated);--ho-tint:color-mix(in srgb,var(--ui-accent) 14%,var(--ho-surface));--ho-ink:color-mix(in srgb,var(--ui-accent) 52%,var(--ui-text-primary));display:contents}
@@ -20,11 +31,321 @@ const css = `
 .ho-trigger{position:absolute;z-index:4;display:flex;align-items:center;justify-content:center;cursor:pointer;width:30px;height:30px;border-radius:9px;gap:7px;font-size:12px;font-weight:625;white-space:nowrap;user-select:none}
 .ho-trigger>*{pointer-events:none}.ho-trigger[aria-pressed=true]{color:var(--ho-ink);background:var(--ho-tint)}
 .ho-trigger[popover]{position:fixed;width:max-content;max-width:calc(100vw - 20px);height:34px;min-width:34px;border-radius:30px;cursor:grab;touch-action:none;border:1px solid color-mix(in srgb,var(--ui-accent) 32%,var(--ho-surface));box-shadow:0 2px 6px color-mix(in srgb,var(--ui-bg) 22%,transparent)}
-.ho-trigger[popover]:not(:popover-open){display:none}.ho-trigger[popover]:active{cursor:grabbing}.ho-trigger.ho-text{padding-inline:12px}.ho-text span{min-width:0;overflow:hidden;text-overflow:ellipsis}.ho-panel{position:fixed;background:var(--ho-surface);color:var(--ui-text-primary);width:min(365px,calc(100vw - 20px));border:1px solid var(--ui-stroke-secondary);box-shadow:0 12px 32px color-mix(in srgb,var(--ui-bg) 60%,transparent);border-radius:15px;padding:10px;overflow:auto;overscroll-behavior:contain;font-size:13px;text-align:left}
-.ho-panel button,.ho-panel select{font:inherit;background:none;color:inherit;border:none;cursor:pointer;border-radius:8px;padding:7px;min-height:34px}.ho-panel select{border:1px solid var(--ui-stroke-secondary);width:100%;background:var(--ho-surface);min-width:0}.ho-panel option{color:inherit;background:var(--ho-surface)}.ho-panel button:hover,.ho-trigger:hover{background:var(--ho-tint)}.ho-root :focus-visible{outline:2px solid var(--ui-accent);outline-offset:1px}.ho-panel header,.ho-panel button[role=switch]{display:flex;align-items:center;justify-content:space-between;width:100%;gap:12px}.ho-panel header{padding-left:7px;font-weight:650;font-size:14px}.ho-panel button[role=switch]::after{content:'';width:30px;height:18px;flex:none;border-radius:12px;background:var(--ui-stroke-secondary);box-shadow:inset 0 0 0 1px var(--ui-stroke-secondary);background-image:radial-gradient(circle at 9px center,var(--ui-text-primary) 6px, transparent 7px)}.ho-panel button[aria-checked=true]::after{background-color:var(--ui-accent);background-image:radial-gradient(circle at 21px center,var(--ho-surface) 6px,transparent 7px)}.ho-panel .ho-role{border-top:1px solid var(--ui-stroke-secondary);padding:9px 6px 5px;margin-top:6px;display:grid;grid-template-columns:minmax(0,1fr) 100px;gap:6px}.ho-role strong{grid-column:1/-1;font-size:12px;color:var(--ui-text-secondary)}.ho-panel [role=alert]{padding:6px;line-height:1.5}.ho-panel button:disabled,.ho-panel select:disabled{opacity:.55;cursor:default}
-.ho-label{display:flex;justify-content:space-between;gap:8px}.ho-role small{font-weight:400;text-align:right;color:var(--ui-text-secondary);font-size:12px;overflow-wrap:anywhere}.ho-limit select{grid-column:1/-1}.ho-panel select{text-overflow:ellipsis}
-@media(pointer:coarse){.ho-panel select,.ho-panel button{min-height:44px}.ho-trigger[popover]{height:44px;min-width:44px}.ho-trigger:not([popover])::after{position:absolute;content:'';inset:-7px -3px}}
+.ho-trigger[popover]:not(:popover-open){display:none}.ho-trigger[popover]:active{cursor:grabbing}.ho-trigger.ho-text{padding-inline:12px}.ho-text span{min-width:0;overflow:hidden;text-overflow:ellipsis}.ho-panel{position:fixed;background:var(--ho-surface);color:var(--ui-text-primary);width:min(365px,calc(100vw - 20px));border:1px solid var(--ui-stroke-secondary);box-shadow:0 12px 32px color-mix(in srgb,var(--ui-bg) 60%,transparent);border-radius:15px;overflow:auto;overscroll-behavior:contain;font-size:13px;text-align:left}
+
+.ho-panel{padding:6px;line-height:1.4;scrollbar-width:thin}
+.ho-panel[data-catalog=true]{width:min(378px,calc(100vw - 20px))}
+.ho-panel button,.ho-panel select,.ho-group{display:flex;align-items:center;gap:7px;text-align:left;font:inherit;color:inherit;border:0;border-radius:8px;background:none;padding:5px 9px;min-height:34px;min-width:0}
+.ho-panel button,.ho-panel select{cursor:pointer}
+.ho-panel button:disabled{opacity:.5;cursor:default}
+@media(hover:hover){.ho-panel button:enabled:hover,.ho-trigger:hover{background:color-mix(in srgb,currentColor 7%,transparent)}}
+.ho-root :focus-visible{outline:2px solid var(--ui-accent);outline-offset:-2px}
+.ho-panel button[aria-pressed=true]{background:var(--ho-tint);color:var(--ho-ink)}
+.ho-panel header{display:flex;align-items:center;gap:6px;font-size:13px;padding:3px 7px 6px;font-weight:610}
+.ho-panel header button{min-height:30px;min-width:30px;padding:6px;justify-content:center}
+.ho-panel svg{flex:none}
+.ho-cut{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.ho-panel header span{flex:1}
+.ho-panel button[role=switch]{justify-content:space-between;width:100%}
+.ho-panel button[role=switch]::after{content:'';width:30px;height:18px;flex:none;border-radius:12px;background:var(--ui-stroke-secondary);box-shadow:inset 0 0 0 1px var(--ui-stroke-secondary);background-image:radial-gradient(circle at 9px center,var(--ui-text-primary) 6px,transparent 7px)}
+.ho-panel button[aria-checked=true]::after{background-color:var(--ho-ink);background-image:radial-gradient(circle at 21px center,var(--ho-surface) 6px,transparent 7px)}
+.ho-settings:not(:empty){border-top:1px solid var(--ui-stroke-secondary);margin-top:6px}
+.ho-role{display:grid;grid-template-columns:minmax(0,1fr) 90px;gap:4px 6px;margin:7px 5px 10px}
+.ho-role>span,.ho-role small{grid-column:1/-1;font-size:12px;color:var(--ui-text-secondary);overflow-wrap:anywhere}
+.ho-role small{font-size:11.5px}
+.ho-role button{justify-content:space-between;min-height:36px;border:1px solid var(--ui-stroke-secondary);font-weight:540}
+.ho-panel [role=alert]{padding:6px;line-height:1.5;overflow-wrap:anywhere}
+.ho-search{display:flex;align-items:center;gap:8px;margin:8px 4px 6px;padding:0 9px;color:var(--ui-text-secondary);border-radius:8px;border:1px solid var(--ui-stroke-secondary);min-height:36px}
+.ho-search:focus-within{border-color:var(--ui-accent)}
+.ho-panel .ho-search input{flex:1;min-width:0;outline:none;color:var(--ui-text-primary);font:inherit;background:none;border:0;padding:0}
+.ho-filters{display:flex;gap:6px;margin:0 4px 6px}
+.ho-filters select,.ho-filters button{font-size:12px;white-space:nowrap;background:color-mix(in srgb,currentColor 6%,transparent)}
+.ho-filters select{flex:1;text-overflow:ellipsis}.ho-filters option{color:var(--ui-text-primary);background:var(--ho-surface)}
+.ho-pin svg:first-child{color:var(--ui-status-warning,var(--ho-ink));fill:currentColor}
+.ho-empty{padding:20px 12px}.ho-empty button{color:var(--ho-ink);margin-top:6px}
+.ho-rows{max-height:min(380px,calc(100dvh - 188px));overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.ho-rows button,.ho-group{width:100%}
+.ho-panel .ho-group{overflow-wrap:anywhere;font-size:12px;font-weight:620;color:var(--ui-text-secondary)}
+.ho-rows small{white-space:nowrap;margin-left:auto;color:var(--ui-text-secondary);font-size:11.5px;font-weight:450;max-width:45%;overflow:hidden;text-overflow:ellipsis}
+.ho-rows .ho-entry{padding-left:27px}
+.ho-levels button{justify-content:space-between}
+.ho-foot,.ho-limit small{display:block;color:var(--ui-text-secondary);font-size:11.5px}
+.ho-foot{padding:6px 9px}
+.ho-limit{display:flex;align-items:center;gap:4px;padding:8px 9px;margin:6px 0;border-block:1px solid var(--ui-stroke-secondary)}
+.ho-limit div{flex:1}.ho-limit output{width:24px;text-align:center;font-variant-numeric:tabular-nums}
+.ho-limit button{justify-content:center;min-width:30px;background:color-mix(in srgb,currentColor 6%,transparent)}
+@media(pointer:coarse),(max-width:730px){.ho-limit{font-size:12px}.ho-limit button{min-width:44px}}
+@media(pointer:coarse),(max-width:730px){
+.ho-panel select,.ho-panel button,.ho-panel header button,.ho-group,.ho-search{min-height:44px}
+.ho-panel header button{min-width:44px}.ho-role{grid-template-columns:minmax(0,1fr) 80px;font-size:12.5px}
+.ho-rows .ho-entry{padding-left:18px}}
+@media(pointer:coarse){.ho-trigger[popover]{height:44px;min-width:44px}.ho-trigger:not([popover])::after{position:absolute;content:'';inset:-7px -3px}}
 `;
+const paths = {
+  down: "M5 9l7 7 7-7",
+  search: "M16 16l5 5M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0",
+  right: "M9 5l7 7-7 7",
+  star: "m12 3 2.9 5.8 6.5 1-4.7 4.6 1.1 6.4-5.8-3-5.8 3 1.1-6.4-4.7-4.6 6.5-1Z",
+  back: "M15 5l-7 7 7 7",
+  close: "M6 6l12 12M6 18L18 6",
+  check: "M4 13l5 5L20 6",
+};
+const icon = (name) =>
+  h(
+    "svg",
+    {
+      viewBox: "0 0 24 24",
+      width: 14,
+      height: 14,
+      stroke: "currentColor",
+      fill: "none",
+      strokeWidth: 2,
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      "aria-hidden": true,
+    },
+    h("path", { d: paths[name] }),
+  );
+const modelName = (key, item) =>
+  key === "neon" ? "Gemini 4 Neon" : item.model;
+const month = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  year: "numeric",
+  timeZone: "UTC",
+});
+function release(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value))
+    return "";
+  const time = Date.parse(value);
+  return Number.isFinite(time) && new Date(time).toISOString().startsWith(value)
+    ? value
+    : "";
+}
+const normalize = (value) =>
+  value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+function navigate(e) {
+  if (e.nativeEvent.isComposing || e.target.tagName === "SELECT") return;
+  if (!["Enter", "ArrowUp", "ArrowDown"].includes(e.key)) return;
+  const rows = Array.from(
+    e.currentTarget.querySelectorAll(".ho-rows button[aria-pressed]:enabled"),
+  );
+  if (e.key === "Enter") {
+    if (e.shiftKey || e.target.tagName === "INPUT") {
+      e.preventDefault();
+      if (!e.shiftKey) rows[0]?.click();
+    }
+    return;
+  }
+  if (!rows.length) return;
+  e.preventDefault();
+  const i = rows.indexOf(e.target);
+  rows[
+    e.key === "ArrowDown"
+      ? (i + 1) % rows.length
+      : i <= 0
+        ? rows.length - 1
+        : i - 1
+  ].focus();
+}
+// This renderer preference is optional. Never write it or send it to the gateway.
+function readFavorites() {
+  try {
+    const ids = JSON.parse(
+      localStorage.getItem("hermes.desktop.favorite-models"),
+    );
+    if (Array.isArray(ids))
+      return new Set(ids.filter((id) => typeof id === "string"));
+  } catch {}
+  return new Set();
+}
+// Provider labels can be identical for separate endpoints. Keep the slug visible then.
+function catalogWithLabels(models, aliases) {
+  const names = new Map(),
+    ambiguous = new Set(["Favorites"]);
+  for (const { name, provider } of Object.values(models)) {
+    if (names.has(name) && names.get(name) !== provider) ambiguous.add(name);
+    names.set(name, provider);
+  }
+  const entries = Object.entries(models).map(([key, item]) => [
+    key,
+    ambiguous.has(item.name)
+      ? { ...item, name: `${item.name} · ${item.provider}` }
+      : item,
+  ]);
+  return { models: Object.fromEntries(entries), aliases };
+}
+function ModelPicker({ catalog, current, leader, blocked, choose }) {
+  const [fold, setFold] = useState(new Map());
+  const [query, setQuery] = useState("");
+  const [favorites] = useState(readFavorites);
+  const [only, setOnly] = useState(false);
+  const [filter, setFilter] = useState("");
+  const search = useRef(),
+    list = useRef();
+  const q = normalize(query.trim());
+  const filtered = !!q || !!filter || only;
+  useLayoutEffect(() => {
+    list.current.scrollTop = 0;
+  }, [query, filter, only]);
+  const providers = new Map(),
+    pinned = new Map();
+  for (const [key, item] of Object.entries(catalog.models)) {
+    if (leader && key === "neon") continue;
+    const { provider, name } = item;
+    if (!providers.has(provider))
+      providers.set(provider, { provider, name, rows: [] });
+    const row = {
+      key,
+      item,
+      label: modelName(key, item),
+      date: release(item.release_date),
+    };
+    const id = `${provider}::${item.model}`;
+    if (favorites.has(id)) pinned.set(id, row);
+    if (
+      (!only || favorites.has(id)) &&
+      (!filter || filter === provider) &&
+      normalize(
+        [key, row.label, item.model, provider, name].join(" "),
+      ).includes(q)
+    ) {
+      providers.get(provider).rows.push(row);
+    }
+  }
+  const groups = Array.from(providers.values()).sort((a, b) =>
+    a.name.localeCompare(b.name, "en"),
+  );
+  function group({ provider, name, rows }, pin = false) {
+    if (!rows.length) return null;
+    const expanded =
+      filtered ||
+      (fold.get(provider) ?? (pin || provider === current?.provider));
+    if (!pin)
+      rows.sort(
+        (a, b) =>
+          b.date.localeCompare(a.date) || a.label.localeCompare(b.label, "en"),
+      );
+    return h(
+      "div",
+      { key: provider, role: "group", "aria-label": name },
+      h(
+        filtered ? "div" : "button",
+        filtered
+          ? { className: "ho-group" }
+          : {
+              className: "ho-group",
+              type: "button",
+              "aria-expanded": expanded,
+              onClick: () => setFold(new Map(fold).set(provider, !expanded)),
+            },
+        !filtered && icon(expanded ? "down" : "right"),
+        name,
+        h("small", null, rows.length),
+      ),
+      expanded &&
+        rows.map(({ key, item, label, date }) =>
+          h(
+            "button",
+            {
+              key,
+              type: "button",
+              className: pin ? "ho-pin" : "ho-entry",
+              title: `${item.provider}/${item.model}`,
+              disabled: blocked,
+              "aria-pressed": current === item,
+              onClick: () => choose(key),
+            },
+            pin && icon("star"),
+            h("span", { className: "ho-cut" }, label),
+            h(
+              "small",
+              null,
+              pin ? item.name : date && month.format(Date.parse(date)),
+            ),
+            current === item && icon("check"),
+          ),
+        ),
+    );
+  }
+  const visible = groups.map((g) => group(g)).filter(Boolean);
+  if (!filtered && pinned.size) {
+    const rows = Array.from(favorites, (id) => pinned.get(id)).filter(Boolean);
+    visible.unshift(group({ provider: "", name: "Favorites", rows }, true));
+  }
+  return h(
+    "div",
+    { onKeyDown: navigate },
+    h(
+      "label",
+      { className: "ho-search" },
+      icon("search"),
+      h("input", {
+        type: "search",
+        ref: search,
+        autoFocus: true,
+        autoComplete: "off",
+        "aria-label": "Search",
+        placeholder: "Search models or providers",
+        value: query,
+        onChange: (e) => setQuery(e.target.value),
+      }),
+    ),
+    h(
+      "div",
+      { className: "ho-filters" },
+      h(
+        "select",
+        {
+          "aria-label": "Provider",
+          value: filter,
+          onChange: (e) => setFilter(e.target.value),
+        },
+        h("option", { value: "" }, "All providers"),
+        groups.map(({ provider, name }) =>
+          h("option", { key: provider, value: provider }, name),
+        ),
+      ),
+      pinned.size > 0 &&
+        h(
+          "button",
+          {
+            type: "button",
+            "aria-pressed": only,
+            onClick: () => setOnly(!only),
+          },
+          icon("star"),
+          "Favorites only",
+        ),
+    ),
+    h(
+      "div",
+      { className: "ho-rows", ref: list },
+      visible.length
+        ? visible
+        : h(
+            "div",
+            { className: "ho-empty" },
+            h("span", null, "No matching models."),
+            h(
+              "button",
+              {
+                type: "button",
+                onClick: () => {
+                  setOnly(false);
+                  setFilter("");
+                  setQuery("");
+                  search.current.focus();
+                },
+              },
+              "Clear filters",
+            ),
+          ),
+    ),
+  );
+}
 // Read only documented data-slot layout hooks. Never move or replace a host node.
 function bounds(root, btn) {
   const card = root.closest("[data-slot=composer-root]") || root.parentElement;
@@ -87,17 +408,31 @@ function Control({ id }) {
   const root = useRef(),
     btn = useRef(),
     menu = useRef(),
+    backTo = useRef(),
     drag = useRef(),
     moved = useRef(false),
     waiting = useRef(false),
     alive = useRef(true);
   const [state, set] = useState(null),
     [catalog, setCatalog] = useState(null),
-    [open, show] = useState(false),
+    [open, setOpen] = useState(false),
+    [view, setView] = useState(null),
     [error, fail] = useState(""),
+    [catalogError, setCatalogError] = useState(""),
     [saving, save] = useState(false);
   const busy = useValue(host.state.busyBySession)[id],
     blocked = busy || saving;
+  function show(value) {
+    setOpen(value);
+    if (!value) {
+      backTo.current = null;
+      setView(null);
+    }
+  }
+  function back() {
+    backTo.current = view.label;
+    setView(null);
+  }
   const read = async (params) => {
     const v = await host.request("plugin.hermes-orchestrator.settings", {
       session_id: id,
@@ -142,6 +477,7 @@ function Control({ id }) {
     if (!open) return;
     let disposed = false;
     setCatalog(null);
+    setCatalogError("");
     host
       .request("plugin.hermes-orchestrator.settings", {
         session_id: id,
@@ -149,11 +485,13 @@ function Control({ id }) {
       })
       .then(({ models, aliases }) => {
         if (!models || !aliases) throw Error();
-        if (!disposed) setCatalog({ models, aliases });
+        if (!disposed) setCatalog(catalogWithLabels(models, aliases));
       })
       .catch(() => {
         if (!disposed)
-          fail("Catalog unavailable. Check the agent plugin and reopen.");
+          setCatalogError(
+            "Catalog unavailable. Check the agent plugin and reopen.",
+          );
       });
     return () => {
       disposed = true;
@@ -186,8 +524,11 @@ function Control({ id }) {
         (changes.enabled || changes.lead || changes.lead_effort)
       ) {
         const selected = lookup(v.lead);
-        if (!selected || !lookup(v.executor))
-          throw Error("Choose available models for both roles.");
+        if (
+          !selected?.efforts.includes(v.lead_effort) ||
+          !lookup(v.executor)?.efforts.includes(v.effort)
+        )
+          throw Error("Choose available models and efforts for both roles.");
         const { provider, model } = selected;
         if (!alive.current || host.state.busyBySession.get()[id]) return;
         const result = await host.request("session.model", {
@@ -277,6 +618,8 @@ function Control({ id }) {
     const escape = (e) => {
       if (e.key === "Escape" && open) {
         e.stopPropagation();
+        e.preventDefault();
+        if (view) return back();
         show(false);
         b.focus({ preventScroll: true });
       }
@@ -290,7 +633,16 @@ function Control({ id }) {
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("keydown", escape, true);
     };
-  }, [open, state, error, saving]);
+  }, [open, state, error, saving, view]);
+  useLayoutEffect(() => {
+    const panel = menu.current;
+    if (!open || !panel) return;
+    if (!view && backTo.current && !blocked) {
+      const target = panel.querySelector(`[aria-label="${backTo.current}"]`);
+      (target || panel.querySelector("[role=switch]"))?.focus();
+      backTo.current = null;
+    }
+  }, [open, view, blocked]);
   if (!state)
     return error
       ? h(
@@ -386,95 +738,108 @@ function Control({ id }) {
   const role = (name, key, eff) => {
     const value = state[key],
       current = lookup(value),
-      alias = catalog?.aliases[value] || value;
-    const items = Object.entries(catalog?.models || {}).filter(
-      ([k]) => key !== "lead" || k !== "neon",
-    );
-    const groups = new Map();
-    for (const [k, v] of items) {
-      if (!groups.has(v.provider)) groups.set(v.provider, []);
-      groups.get(v.provider).push([k, v]);
-    }
+      label = name + " model";
+    if (!state.enabled && (!catalog || current?.efforts.includes(state[eff])))
+      return null;
+    const title = current ? `${current.provider}/${current.model}` : value;
     return h(
       "div",
       { className: "ho-role" },
+      h("span", null, name),
       h(
-        "strong",
-        { className: "ho-label" },
-        name,
-        current && h("small", null, current.name),
-      ),
-      h(
-        "select",
+        "button",
         {
-          "aria-label": name + " model",
-          title: current ? `${current.provider}/${current.model}` : value,
-          value: alias,
+          type: "button",
+          "aria-label": label,
+          title,
           disabled: blocked || !catalog,
-          onChange: (e) => change({ [key]: e.target.value }),
+          onClick: () =>
+            setView({ key, label, title: "Select " + name.toLowerCase() }),
         },
-        !current &&
-          h(
-            "option",
-            { value: alias, disabled: true },
-            catalog ? "Unavailable: " + value : "Loading…",
-          ),
-        ...Array.from(groups, ([provider, rows]) =>
-          h(
-            "optgroup",
-            { key: provider, label: rows[0][1].name },
-            ...rows.map(([k, v]) =>
-              h(
-                "option",
-                { value: k, key: k },
-                k === "neon" ? "Gemini 4 Neon" : v.model,
-              ),
-            ),
-          ),
+        h(
+          "span",
+          { className: "ho-cut" },
+          current
+            ? modelName(value, current)
+            : catalog
+              ? "Unavailable: " + value
+              : catalogError
+                ? value
+                : "Loading…",
         ),
+        icon("down"),
       ),
       h(
-        "select",
+        "button",
         {
+          type: "button",
           "aria-label": name + " effort",
-          value: state[eff],
           disabled: blocked || !current,
-          onChange: (e) => change({ [eff]: e.target.value }),
+          onClick: () =>
+            setView({
+              key,
+              eff,
+              label: name + " effort",
+              title: "Effort · " + modelName(value, current),
+            }),
         },
-        ...[...new Set([...(current?.efforts || []), state[eff]])].map((k) =>
-          h(
-            "option",
-            { value: k, key: k, disabled: !current?.efforts.includes(k) },
-            caps(k),
-          ),
-        ),
+        h("span", { className: "ho-cut" }, caps(state[eff])),
+        icon("down"),
       ),
+      current &&
+        h(
+          "small",
+          null,
+          current.name,
+          !current.efforts.includes(state[eff]) &&
+            ` · Unavailable effort: ${caps(state[eff])}`,
+        ),
     );
   };
-  const limit = state.hermes_children;
-  const limitField = h(
-    "label",
-    { className: "ho-role ho-limit" },
-    h("strong", null, "Max concurrent children"),
+  const limit = state.hermes_children,
+    count = Math.min(state.children ?? limit, limit);
+  const step = (label, delta, icon) =>
     h(
-      "select",
+      "button",
       {
-        "aria-label": "Max concurrent children",
-        value: state.children ?? "",
-        disabled: blocked,
-        onChange: (e) => change({ children: Number(e.target.value) || null }),
+        type: "button",
+        "aria-label": label,
+        disabled: blocked || (delta < 0 ? count <= 1 : count >= limit),
+        onClick: () =>
+          change({ children: count + delta === limit ? null : count + delta }),
       },
-      h("option", { value: "" }, `Hermes default (${limit})`),
-      state.children > limit &&
-        h(
-          "option",
-          { value: state.children, disabled: true },
-          `${state.children} (limited to ${limit})`,
-        ),
-      ...Array.from({ length: Math.min(limit || 0, 64) }, (_, i) =>
-        h("option", { value: i + 1, key: i + 1 }, i + 1),
+      icon,
+    );
+  const limitField = h(
+    "div",
+    { className: "ho-limit" },
+    h(
+      "div",
+      null,
+      "Maximum parallel executors",
+      h(
+        "small",
+        null,
+        state.children == null
+          ? "Hermes default"
+          : state.children > limit
+            ? `${state.children} limited to ${limit}`
+            : `Hermes limit: ${limit}`,
       ),
+      state.children >= limit &&
+        h(
+          "button",
+          {
+            type: "button",
+            disabled: blocked,
+            onClick: () => change({ children: null }),
+          },
+          "Use Hermes default",
+        ),
     ),
+    step("Decrease", -1, "−"),
+    h("output", { "aria-label": "Maximum parallel executors" }, count),
+    step("Increase", 1, "+"),
   );
   return h(
     "div",
@@ -485,6 +850,7 @@ function Control({ id }) {
       "data-saving": saving,
     },
     h("style", null, css),
+    state.enabled && h(Activity, { id, busy: !!busy }),
     h(
       "button",
       {
@@ -537,13 +903,20 @@ function Control({ id }) {
         role: "dialog",
         popover: "manual",
         className: "ho-panel",
-        "aria-label": "Orchestrator",
+        "aria-label": view?.title || "Orchestrator",
+        "data-catalog": !!view && !view.eff,
         onKeyDown: (e) => e.stopPropagation(),
       },
       h(
         "header",
         null,
-        "Orchestrator",
+        view &&
+          h(
+            "button",
+            { type: "button", "aria-label": "Back", onClick: back },
+            icon("back"),
+          ),
+        h("span", { className: "ho-cut" }, view?.title || "Orchestrator"),
         h(
           "button",
           {
@@ -554,33 +927,643 @@ function Control({ id }) {
               btn.current.focus();
             },
           },
-          "×",
+          icon("close"),
         ),
       ),
-      toggle("enabled", "Enable for this chat"),
-      state.enabled && toggle("floating", "Float control"),
-      floating && toggle("text", "Show model names and effort"),
-      floating &&
-        state.pos &&
+      view?.eff
+        ? h(
+            "div",
+            { className: "ho-rows ho-levels", onKeyDown: navigate },
+            lookup(state[view.key])?.efforts.map((level, i, levels) => {
+              const selected = state[view.eff] === level;
+              return h(
+                "button",
+                {
+                  key: level,
+                  type: "button",
+                  disabled: blocked,
+                  autoFocus:
+                    selected || (!i && !levels.includes(state[view.eff])),
+                  "aria-pressed": selected,
+                  onClick: () => {
+                    if (!selected) change({ [view.eff]: level });
+                    back();
+                  },
+                },
+                caps(level),
+                selected && icon("check"),
+              );
+            }),
+          )
+        : view && catalog
+          ? h(ModelPicker, {
+              catalog,
+              current: lookup(state[view.key]),
+              leader: view.key === "lead",
+              blocked,
+              choose: (key) => {
+                if (catalog.models[key] !== lookup(state[view.key]))
+                  change({ [view.key]: key });
+                back();
+              },
+            })
+          : h(
+              "div",
+              null,
+              toggle("enabled", "Enable for this chat"),
+              !state.enabled &&
+                h(
+                  "div",
+                  { className: "ho-foot" },
+                  "Only the session model will respond.",
+                ),
+              h(
+                "div",
+                { className: "ho-settings" },
+                role("Leader", "lead", "lead_effort"),
+                role("Executor", "executor", "effort"),
+              ),
+              state.enabled && limitField,
+              state.enabled && toggle("floating", "Floating control"),
+              floating && toggle("text", "Show model names and effort"),
+              floating &&
+                state.pos &&
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    disabled: blocked,
+                    onClick: () => change({ pos: null }),
+                  },
+                  "Reset position",
+                ),
+            ),
+      busy && h("p", null, "Wait for the current turn to finish."),
+      (catalogError || error) &&
+        h("div", { role: "alert" }, catalogError || error),
+    ),
+  );
+}
+const activityCss = `
+.ho-jobs{width:100%;min-width:0;overflow:hidden;container-type:inline-size;border-bottom:1px solid var(--ui-stroke-secondary);font:inherit;font-size:12px;font-weight:450;line-height:1.42;color:var(--ui-text-primary);--ho-muted:var(--ui-text-secondary);--ho-hover:color-mix(in srgb,currentColor 6%,transparent)}
+.ho-jobs button,.ho-jobs .ho-meta{font:inherit;color:inherit;text-align:left;background:none;border:0;width:100%;display:flex;align-items:center;gap:7px;min-height:32px;padding:5px 11px;cursor:pointer}
+.ho-jobs button:hover,.ho-jobs .ho-task[aria-expanded=true]{background:var(--ho-hover)}.ho-jobs button:focus-visible{outline:2px solid var(--ui-accent);outline-offset:-2px}
+.ho-jobs svg{flex:none}.ho-jobs time{margin-left:auto;font-size:12px;color:var(--ho-muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.ho-jobs .ho-summary{color:var(--ho-muted);flex-wrap:wrap;row-gap:2px}.ho-summary strong,.ho-highlight{font-weight:610;color:var(--ho-ink)}
+.ho-runs{max-height:min(360px,43dvh);overflow:auto;overscroll-behavior:contain;padding:0 5px 5px;scrollbar-width:thin}
+.ho-jobs .ho-meta{color:var(--ho-muted);flex-wrap:wrap;cursor:auto;overflow-wrap:anywhere;padding-inline:25px 10px}.ho-meta span{margin-left:auto;white-space:nowrap}
+.ho-jobs .ho-task{padding:6px 9px 6px 23px;font-size:13px;border-radius:7px}.ho-task > span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ho-task small{display:block;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;color:var(--ho-muted)}
+.ho-task[data-state=completed],.ho-task[data-state=queued]{color:var(--ho-muted)}.ho-task[data-state=completed] svg:first-child{color:var(--ui-green,var(--ho-muted))}.ho-task[data-state=running] svg:first-child{color:var(--ho-ink)}.ho-task:is([data-state=warning],[data-state=failed],[data-state=interrupted]) svg:first-child{color:var(--ui-orange,var(--ho-muted))}
+.ho-batch{border-top:1px solid var(--ui-stroke-secondary)}.ho-batch>button{font-weight:600}.ho-batch>button>span{white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.ho-detail{margin:3px 10px 7px 44px;border-bottom:1px solid var(--ui-stroke-secondary);padding:4px 0 8px;overflow-wrap:anywhere;white-space:pre-wrap;color:var(--ho-muted);user-select:text}
+.ho-detail .ho-tools{display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin-block:3px;color:var(--ho-ink)}.ho-detail button{min-height:30px;width:auto;border-radius:6px;padding:4px 6px}.ho-detail button[aria-pressed=true]{background:var(--ho-tint)}.ho-detail button:disabled{opacity:.6;cursor:default}.ho-detail .ho-stop{margin-left:auto;color:var(--ui-orange,var(--ui-text-primary))}.ho-detail strong{color:var(--ui-text-primary);font-weight:600;margin-right:auto}.ho-detail [role=alert]{color:var(--ui-text-primary)}.ho-detail time{margin-left:0;margin-right:10px;font-size:11px}
+@container (max-width:610px){.ho-detail{margin-left:16px}.ho-summary .ho-status{flex-basis:100%;order:5;padding-left:20px;font-size:11.5px}.ho-jobs .ho-meta,.ho-jobs .ho-task{padding-left:10px}.ho-jobs .ho-meta{gap:2px 6px}.ho-jobs .ho-meta span{margin-left:0}.ho-jobs .ho-meta span::before{content:"· "}.ho-jobs button{min-height:44px}.ho-runs{max-height:min(350px,41dvh)}}
+@media(pointer:coarse){.ho-jobs button{min-height:44px}}
+`;
+const runningJob = (job) => ["running", "stopping"].includes(job.state);
+const moving = (task) => ["running", "stopping"].includes(task.state);
+function duration(ms) {
+  if (!Number.isFinite(ms)) return "—";
+  const s = Math.floor(Math.max(0, ms) / 1000),
+    m = Math.floor(s / 60);
+  return m >= 60
+    ? `${Math.floor(m / 60)}h ${m % 60}m`
+    : `${m ? m + "m " : ""}${s % 60}s`;
+}
+function marker(kind) {
+  const paths = {
+    open: "m5 9 7 7 7-7",
+    closed: "m9 5 7 7-7 7",
+    running: "M20 12a8 8 0 1 1-8-8l3 1M12 10v4m-2-2h4",
+    queued: "M12 3a9 9 0 1 1-.1 0M12 7v5l3 2",
+    completed: "m4 12 5 5L20 6",
+    stopping: "M6 6h12v12H6Z",
+    warning: "M12 3 2 20h20ZM12 9v4m0 3v.2",
+    route:
+      "M5 9a3 3 0 1 1 0-6 3 3 0 1 1 0 6Zm14 12a3 3 0 1 1 0-6 3 3 0 1 1 0 6ZM8 6h8a3 3 0 1 1 0 6H8a3 3 0 1 0 0 6h8",
+  };
+  return h(
+    "svg",
+    {
+      viewBox: "0 0 24 24",
+      width: 14,
+      height: 14,
+      "aria-hidden": true,
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: 1.8,
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+    },
+    h("path", { d: paths[kind] || "M6 6l12 12M18 6 6 18" }),
+  );
+}
+const arrow = (open) => marker(open ? "open" : "closed");
+function activityRequest(id, params = {}) {
+  return host
+    .request("plugin.hermes-orchestrator.activity", {
+      session_id: id,
+      ...params,
+    })
+    .then((result) => {
+      if (!result || (result.error && !("goal" in result)))
+        throw Error("Activity unavailable");
+      return result;
+    });
+}
+function summary(items, live, leader, age) {
+  const count = (state) => items.filter((t) => t.state === state).length;
+  const number = (key, label = key) =>
+    count(key) ? `${count(key)} ${label}` : "";
+  return [
+    leader && "Leader working",
+    live && `${count("running")} running`,
+    number("queued"),
+    number("stopping"),
+    number("warning", count("warning") === 1 ? "warning" : "warnings"),
+    number("failed"),
+    number("interrupted"),
+    number("cancelled"),
+    live && Number.isFinite(age) && `Last activity ${duration(age)} ago`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+function tool(label, onClick, attrs = {}) {
+  return h("button", { type: "button", onClick, ...attrs }, label);
+}
+function Prompt({ data, queued }) {
+  const [full, expand] = useState(false),
+    [copy, caption] = useState("Copy");
+  const text = queued ? data.goal : data.prompt || data.goal;
+  async function save() {
+    try {
+      await writeClipboardText(text);
+      caption("Copied");
+    } catch {
+      caption("Copy failed");
+    }
+  }
+  return h(
+    "div",
+    null,
+    h(
+      "div",
+      { className: "ho-tools" },
+      h("strong", null, queued ? "Queued task" : "Prompt"),
+      text &&
+        tool(full ? "Show less" : "Show full prompt", () => expand(!full), {
+          "aria-expanded": full,
+        }),
+      text && tool(copy, save, { "aria-label": "Copy" }),
+    ),
+    full
+      ? text
+      : data.goal
+        ? data.goal.slice(0, 160) + (data.goal.length > 160 ? "…" : "")
+        : "Prompt unavailable",
+  );
+}
+function StopTask({ id, job, task, refresh }) {
+  const [phase, set] = useState("idle"),
+    ask = phase === "confirm",
+    pending = phase === "pending",
+    keep = useRef(null);
+  useLayoutEffect(() => {
+    if (ask) keep.current?.focus({ preventScroll: true });
+  }, [ask]);
+  async function stop() {
+    set("pending");
+    try {
+      await activityRequest(id, {
+        action: "stop",
+        job_id: job.job_id,
+        index: task.index,
+      });
+      set("requested");
+    } catch {
+      set("error");
+    } finally {
+      refresh();
+    }
+  }
+  if (ask)
+    return h(
+      "div",
+      { className: "ho-tools", role: "group", "aria-label": "Confirm stop" },
+      h("strong", null, "Stop this task? Changes won’t be undone."),
+      tool("Keep", () => set("idle"), { ref: keep }),
+      tool("Stop", stop, { className: "ho-stop" }),
+    );
+  return h(
+    "div",
+    { className: "ho-stop" },
+    phase === "error" &&
+      h("span", { role: "alert" }, "Could not confirm stop. "),
+    tool(
+      phase === "requested" ? "Stop requested" : "Stop task",
+      () => set("confirm"),
+      { className: "ho-stop", disabled: pending || phase === "requested" },
+    ),
+  );
+}
+// Never render private context, reasoning, tool arguments or raw tool results.
+// Only display the native activity sequence and the adapter's public task/result.
+function SessionView({ id, scope, data }) {
+  const { subagent_id, child_session_id } = data;
+  const session = useQuery(
+    {
+      queryKey: [
+        "hermes-orchestrator",
+        id,
+        scope,
+        "session",
+        subagent_id,
+        child_session_id,
+      ],
+      gcTime: 0,
+      retry: false,
+      queryFn: async ({ queryKey, signal }) => {
+        const last = queryClient.getQueryData(queryKey);
+        const page = await host.request("session.transcript", {
+          session_id: id,
+          subagent_id,
+          limit: 100,
+          ...(last?.cursor ? { cursor: last.cursor } : {}),
+        });
+        if (
+          signal.aborted ||
+          !page?.available ||
+          page.subagent_id !== subagent_id ||
+          page.child_session_id !== child_session_id ||
+          !Array.isArray(page.rows)
+        )
+          throw Error("Session unavailable");
+        const rows = page.reset || !last?.cursor ? [] : [...last.rows];
+        for (const row of page.rows) {
+          if (row.row_kind !== "message") continue;
+          if (row.role === "tool")
+            rows.push(`Tool · ${row.name || "Tool call"}`);
+          if (row.role === "assistant" && row.text)
+            rows.push("Assistant response");
+        }
+        return {
+          rows: rows.slice(-100),
+          cursor: page.next_cursor,
+          more:
+            page.running || (page.rows.length === 100 && !!page.next_cursor),
+        };
+      },
+      refetchInterval: (q) => (q.state.data?.more ? 3000 : false),
+    },
+    queryClient,
+  );
+  if (session.isError)
+    return h("span", { role: "alert" }, "Hermes session unavailable.");
+  return h(
+    "div",
+    null,
+    h("strong", null, "Hermes session"),
+    h("div", null, data.goal),
+    session.data
+      ? session.data.rows.map((line, i) => h("div", { key: i }, line))
+      : "Loading…",
+    data.output && h("div", null, data.output),
+  );
+}
+function Detail({ id, job, task, age, refresh, scope }) {
+  const [tab, select] = useState("");
+  const queued = task.state === "queued",
+    external = job.executor === "neon",
+    active = moving(task);
+  const { data, isError } = useQuery(
+    {
+      queryKey: [
+        "hermes-orchestrator",
+        id,
+        scope,
+        job.job_id,
+        task.index,
+        task.state,
+        task.subagent_id,
+        task.child_session_id,
+      ],
+      queryFn: () =>
+        activityRequest(id, {
+          job_id: job.job_id,
+          index: task.index,
+          action: "detail",
+        }),
+      gcTime: 0,
+      retry: false,
+      refetchInterval: active && tab === "view" ? 4000 : false,
+    },
+    queryClient,
+  );
+  const linked =
+    !external &&
+    !isError &&
+    !!task.subagent_id &&
+    !!task.child_session_id &&
+    data?.subagent_id === task.subagent_id &&
+    data?.child_session_id === task.child_session_id;
+  const choose = (key, label) =>
+    tool(label, () => select(tab === key ? "" : key), {
+      "aria-pressed": tab === key,
+    });
+  let content = queued
+    ? "Waiting for a slot. Not started."
+    : task.state === "stopping"
+      ? "Waiting for the executor to stop."
+      : active
+        ? `Running for ${duration(task.elapsed_ms + age)} · Last activity ${duration(task.activity_ms + age)} ago`
+        : data?.error || data?.output || caps(task.state);
+  if (tab === "prompt" && data) content = h(Prompt, { data, queued });
+  if (tab === "view" && data)
+    content = linked
+      ? h(SessionView, { id, scope, data })
+      : h(
+          "div",
+          null,
+          h(
+            "strong",
+            null,
+            external ? "Antigravity CLI · Activity" : "Activity",
+          ),
+          data.events?.map((event, i) =>
+            h(
+              "div",
+              { key: i },
+              h("time", null, duration(event.elapsed_ms)),
+              event.stage,
+            ),
+          ),
+          data.error ||
+            data.output ||
+            (!data.events?.length && "No activity recorded."),
+        );
+  if (isError)
+    content = h("span", { role: "alert" }, "Task details unavailable.");
+  else if (tab && !data) content = "Loading…";
+  const area = useRef(null);
+  useLayoutEffect(() => {
+    const node = area.current,
+      box = node.closest(".ho-runs"),
+      bounds = box.getBoundingClientRect(),
+      top = node.previousElementSibling.getBoundingClientRect().top;
+    const delta = node.getBoundingClientRect().bottom - bounds.bottom + 6;
+    if (delta > 0 || top < bounds.top)
+      box.scrollTop += Math.min(top - bounds.top, delta > 0 ? delta : 0);
+  }, [tab, data, task.state]);
+  return h(
+    "div",
+    { className: "ho-detail", ref: area },
+    h(
+      "div",
+      { className: "ho-tools" },
+      !queued && choose("view", linked ? "View session" : "View activity"),
+      choose("prompt", queued ? "Task" : "Prompt"),
+      (queued || task.state === "running") &&
+        h(StopTask, { id, job, task, refresh }),
+    ),
+    content,
+  );
+}
+function TaskList({ job, age, ...props }) {
+  const [selected, select] = useState(null);
+  const label = (model, level) =>
+    `${model === "neon" ? "Gemini 4 Neon" : model} · ${level === "none" ? "Off" : caps(level)}`;
+  return h(
+    "div",
+    null,
+    h(
+      "div",
+      { className: "ho-meta" },
+      `${label(job.lead, job.lead_effort)} → ${label(job.executor, job.effort)}`,
+      h("span", null, `Limit ${job.limit}`),
+    ),
+    job.items.map((t) => {
+      const expanded = selected === t.index;
+      const status =
+        t.state === "running"
+          ? t.stage || "Running"
+          : t.state === "warning"
+            ? "Completed with a warning"
+            : caps(t.state);
+      return h(
+        "div",
+        {
+          key: t.index,
+          onKeyDown: (e) => {
+            if (expanded && e.key === "Escape") {
+              e.stopPropagation();
+              select(null);
+              e.currentTarget.firstElementChild.focus();
+            }
+          },
+        },
         h(
           "button",
           {
             type: "button",
-            disabled: blocked,
-            onClick: () => change({ pos: null }),
+            className: "ho-task",
+            "data-state": t.state,
+            "aria-expanded": expanded,
+            onClick: () => select(expanded ? null : t.index),
+            "aria-label": `${t.title} · ${status}`,
           },
-          "Reset position",
+          marker(t.state),
+          h(
+            "span",
+            { title: t.title },
+            t.title,
+            !["queued", "completed"].includes(t.state) &&
+              h("small", null, status),
+          ),
+          h(
+            "time",
+            null,
+            t.state === "queued"
+              ? "Queued"
+              : duration(t.elapsed_ms + (moving(t) ? age : 0)),
+          ),
+          arrow(expanded),
         ),
-      (state.enabled || (catalog && !lookup(state.lead))) &&
-        role("Orchestrator", "lead", "lead_effort"),
-      (state.enabled || (catalog && !lookup(state.executor))) &&
-        role("Executor", "executor", "effort"),
-      state.enabled && limitField,
-      busy && h("p", null, "Wait for the current turn to finish."),
-      error && h("div", { role: "alert" }, error),
-    ),
+        expanded && h(Detail, { ...props, task: t, job, age }),
+      );
+    }),
   );
 }
+function BatchGroup({ job, age, ...props }) {
+  const [show, toggle] = useState(runningJob(job));
+  return h(
+    "div",
+    { className: "ho-batch" },
+    h(
+      "button",
+      { type: "button", "aria-expanded": show, onClick: () => toggle(!show) },
+      arrow(show),
+      h(
+        "span",
+        null,
+        `${job.items[0]?.title || "Batch"} · ${job.job_id.slice(0, 6)}`,
+      ),
+      `${job.completed}/${job.total}`,
+      h("time", null, duration(job.elapsed_ms + (runningJob(job) ? age : 0))),
+    ),
+    show && h(TaskList, { job, age, ...props }),
+  );
+}
+let mountId = 0;
+function Activity({ id, busy }) {
+  const [scope] = useState(() => ++mountId),
+    [open, toggle] = useState(false),
+    [now, tick] = useState(Date.now);
+  // Do not assign a job seen outside this turn to a subsequent busy turn.
+  const observed = useRef(new Set()),
+    leftovers = useRef(new Set());
+  const query = useQuery(
+    {
+      queryKey: ["hermes-orchestrator", id, scope],
+      queryFn: async () => {
+        const { jobs } = await activityRequest(id);
+        if (!Array.isArray(jobs)) throw Error("Invalid activity");
+        return jobs.filter(
+          (job) => Array.isArray(job.items) && job.items.length,
+        );
+      },
+      gcTime: 0,
+      retry: false,
+      refetchOnWindowFocus: "always",
+      refetchInterval: (q) =>
+        busy || q.state.data?.some(runningJob) ? 3000 : false,
+    },
+    queryClient,
+  );
+  const jobs = query.data || [],
+    live = jobs.filter(runningJob),
+    current = live[0] || jobs[0];
+  useEffect(() => {
+    query.refetch();
+  }, [busy, query.refetch]);
+  useEffect(() => {
+    if (!busy) {
+      observed.current.clear();
+      leftovers.current = new Set(live.map((j) => j.job_id));
+      return;
+    }
+    for (const job of live)
+      if (!leftovers.current.has(job.job_id)) observed.current.add(job.job_id);
+  }, [busy, query.data]);
+  // Busy is not a turn ID. Confirm the active admission once, not on every clock tick.
+  const admission =
+    busy && !live.length && observed.current.has(current?.job_id)
+      ? current?.admission_id
+      : null;
+  const turn = useQuery(
+    {
+      queryKey: ["hermes-orchestrator", id, scope, "turn", admission],
+      enabled: !!admission,
+      gcTime: 0,
+      retry: false,
+      refetchOnWindowFocus: "always",
+      queryFn: async () => {
+        const snapshot = await host.request("session.resume", {
+          session_id: id,
+        });
+        return (
+          snapshot?.pending?.some(
+            (p) => p.admission_id === admission && p.status === "started",
+          ) === true
+        );
+      },
+    },
+    queryClient,
+  );
+  const leader = !!admission && !turn.isError && turn.data === true;
+  const active = !!live.length || leader;
+  useEffect(() => {
+    if (!active && !(admission && turn.isPending)) toggle(false);
+  }, [active, admission, turn.isPending]);
+  useEffect(() => {
+    if (!live.length || query.isError) return;
+    const timer = setInterval(() => tick(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [!!live.length, query.isError]);
+  if (query.isError)
+    return h(
+      "section",
+      { className: "ho-jobs", "aria-label": "Orchestration" },
+      h("style", null, activityCss),
+      tool("Activity unavailable · Refresh", () => query.refetch(), {
+        className: "ho-summary",
+        "aria-label": "Refresh activity",
+        disabled: query.isFetching,
+      }),
+    );
+  if (!current) return null;
+  const age = Math.max(0, now - query.dataUpdatedAt),
+    items = (live.length ? live : [current]).flatMap((j) => j.items),
+    done = items.filter((t) => !moving(t) && t.state !== "queued").length;
+  const elapsed = live.length
+    ? Math.max(...live.map((j) => j.elapsed_ms)) + age
+    : current.elapsed_ms;
+  const last = live.length
+    ? Math.min(...live.map((j) => j.activity_ms)) + age
+    : null;
+  return h(
+    "section",
+    { className: "ho-jobs", "aria-label": "Orchestration" },
+    h("style", null, activityCss),
+    h(
+      "button",
+      {
+        type: "button",
+        className: "ho-summary",
+        "aria-expanded": open,
+        onClick: () => toggle(!open),
+      },
+      arrow(open),
+      marker("route"),
+      h(
+        "strong",
+        null,
+        `${active ? "Orchestration" : "Previous orchestration"} ${done}/${items.length}`,
+      ),
+      h(
+        "span",
+        { className: "ho-status" },
+        summary(items, !!live.length, leader, last),
+      ),
+      h("time", null, duration(elapsed)),
+    ),
+    open &&
+      h(
+        "div",
+        { className: "ho-runs" },
+        jobs.length === 1
+          ? h(TaskList, {
+              key: current.job_id,
+              job: current,
+              age,
+              id,
+              scope,
+              refresh: query.refetch,
+            })
+          : [...live, ...jobs.filter((j) => !runningJob(j))].map((job) =>
+              h(BatchGroup, {
+                key: job.job_id,
+                job,
+                age,
+                id,
+                scope,
+                refresh: query.refetch,
+              }),
+            ),
+      ),
+  );
+}
+
 function Slot() {
   const { sessionId } = useComposerSession();
   return sessionId ? h(Control, { key: sessionId, id: sessionId }) : null;

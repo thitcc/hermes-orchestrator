@@ -90,3 +90,90 @@ def test_nested_writes_and_limit(tmp_path):
     assert pool.get("a", first, 3)["ok"]
     assert pool.get("b", second, 3)["ok"]
     assert pool.clear("a", first)
+
+
+def test_activity_history_and_events_keep_all_live_jobs(tmp_path):
+    pool = jobs.Supervisor(tmp_path / "receipts")
+    release = Event()
+
+    def run(i, stop, progress):
+        for n in range(100):
+            progress("execution", n)
+        progress("secret", "hidden")
+        return {"ok": True}
+
+    first = pool.submit(
+        "A", "live", 1, 2, lambda *args: release.wait(5) and {"ok": True}
+    )
+    try:
+        done = []
+        for n in range(10):
+            jid = pool.submit("A", str(n), 1, 2, run)
+            done.append(jid)
+            assert pool.get("A", jid, 2)["ok"]
+        roster = pool.activity("A")["jobs"]
+        assert [b["job_id"] for b in roster] == list(reversed(done[-8:])) + [first]
+        detail = pool.detail("A", done[-1], 0)
+        assert len(detail["events"]) == 64 and "secret" not in str(detail)
+        assert pool.clear("A", done[-1])
+        assert "error" in pool.detail("A", done[-1], 0)
+        assert pool.get("A", done[0], 0)["ok"]
+    finally:
+        release.set()
+    assert pool.get("A", first, 2)["ok"]
+
+
+def test_close_requests_stop_then_drains_without_lock(tmp_path):
+    from threading import Thread
+
+    pool = jobs.Supervisor(tmp_path / "receipts")
+    started, stopped, release, closed = Event(), Event(), Event(), Event()
+
+    def run(i, cancel, progress):
+        started.set()
+        assert cancel.wait(3)
+        stopped.set()
+        release.wait(4)
+        return {"ok": True}
+
+    job = pool.submit("a", "token", 2, 1, run)
+    assert started.wait(2)
+
+    def shutdown():
+        pool.close()
+        closed.set()
+
+    thread = Thread(target=shutdown)
+    thread.start()
+    try:
+        assert stopped.wait(2)
+        items = pool.activity("a")["jobs"][0]["items"]
+        assert [x["state"] for x in items] == ["stopping", "cancelled"]
+        assert not closed.wait(0.05)
+        assert closed.wait(2)
+    finally:
+        release.set()
+        thread.join(2)
+    assert pool.get("a", job, 2)["state"] == "cancelled"
+    assert pool.activity("a")["jobs"][0]["items"][0]["state"] == "completed"
+
+
+def test_public_text_removes_short_inline_credentials_and_private_blocks():
+    for prefix in ("token=", "password: ", "Bearer ", "secret=", '"access_token": "'):
+        assert "dummy" not in jobs.public_text("Check " + prefix + "dummy")
+    assert (
+        jobs.public_text("<think>one<think>inner</think>two</think>answer") == "answer"
+    )
+    assert jobs.public_text("answer<analysis>unfinished") == "answer"
+    assert jobs.public_text("answer<|channel|>analysis<|message|>hidden") == "answer"
+    assert not jobs.public_text({"reasoning": "hidden"})
+
+
+def test_public_text_requires_matching_private_tag_names():
+    for close in ("analysis", "think-example", "think invalid", "thinking"):
+        assert "private" not in jobs.public_text(f"<think>notes</{close}>still private")
+    assert not jobs.public_text("<think><analysis>x</think></analysis>private")
+    assert (
+        jobs.public_text('<THINK id="1"><analysis>x</analysis></think >answer')
+        == "answer"
+    )

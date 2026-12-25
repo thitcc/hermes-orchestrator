@@ -29,7 +29,7 @@ def backend(xml):
 def chromium(report):
     missing = {
         (file, profile)
-        for file in ("control.spec.cjs", "native.spec.cjs")
+        for file in ("control.spec.cjs", "native.spec.cjs", "activity.spec.cjs")
         for profile in ("desktop", "mobile")
     }
     stack = list(report["suites"])

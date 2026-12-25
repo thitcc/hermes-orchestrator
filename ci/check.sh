@@ -2,7 +2,8 @@
 # Run after dependency installation, with a disposable home and no external network.
 set -euo pipefail
 : "${HERMES_SOURCE:?}" "${TMPDIR:?}" "${HOME:?}"
-export HERMES_HOME="$HOME/.hermes" HERMES_RUNTIME_DIR="$HOME/run"
+# Keep the test profile distinct from the path protected by the Hermes auth guard.
+export HERMES_HOME="$HOME/test-profile" HERMES_RUNTIME_DIR="$HOME/run"
 export PYTHONPATH="$PWD:$HERMES_SOURCE" HERMES_DISABLE_LAZY_INSTALLS=1
 export PYTHONDONTWRITEBYTECODE=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 CI=1
 mkdir -p "$HERMES_HOME" "$HERMES_RUNTIME_DIR"

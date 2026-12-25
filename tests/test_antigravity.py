@@ -230,6 +230,36 @@ class ExecutorTest(unittest.TestCase):
         self.fixture("many")
         self.assertTrue(self.call()["ok"])
 
+    def test_review_activity_sanitized_and_separate_from_tool_result(self):
+        from engine.jobs import Supervisor
+
+        self.fixture("review_extra")
+        pool = Supervisor(self.root / "receipts")
+
+        def worker(i, cancel, progress):
+            return self.call(
+                read_only=True,
+                required_files=["main.txt"],
+                progress=progress,
+                cancel=cancel,
+            )
+
+        job = pool.submit("chat", "id", 1, 1, worker)
+        assert pool.get("chat", job, 3)["ok"]
+        detail = pool.detail("chat", job, 0)
+        stages = [e["stage"] for e in detail["events"]]
+        assert (
+            "CLI initialized" in stages
+            and "File read" in stages
+            and "Exploratory read failed" in stages
+        )
+        assert (
+            "private" not in str(detail)
+            and "privado" not in str(detail)
+            and "main.txt" not in str(detail)
+        )
+        assert pool.activity("chat")["jobs"][0]["items"][0]["state"] == "warning"
+
     def test_no_model_override(self):
         with self.assertRaises(TypeError):
             self.call(model="gemini-4-carbon")
@@ -451,6 +481,23 @@ sys.exit(int(scenario in ('nonzero', 'denied_nonzero')))
                 self.assertEqual(r["stage"], stage)
                 self.assertNotIn("None", str(r))
                 self.assertNotIn("private", str(r))
+
+    def test_stop_after_cli_exit_does_not_relabel_a_finished_task(self):
+        import subprocess
+
+        self.fixture()
+        cancel = threading.Event()
+        wait = subprocess.Popen.wait
+
+        def stop_after_exit(proc, *args, **kwargs):
+            status = wait(proc, *args, **kwargs)
+            if "-p" in proc.args:
+                cancel.set()
+            return status
+
+        with patch.object(subprocess.Popen, "wait", stop_after_exit):
+            result = self.call(cancel=cancel)
+        assert cancel.is_set() and result["ok"] and result["output"] == "Concluído."
 
     def test_cancel_before_launch_and_between_stages(self):
         self.fixture()
