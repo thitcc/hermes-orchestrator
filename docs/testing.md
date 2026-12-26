@@ -50,6 +50,13 @@ Para reproduzir uma execução, use o commit informado no resumo do job `resolve
 3. Em um projeto descartável, teste Neon em revisão e em edição. Confira os arquivos antes e depois e valide uma execução acima do prazo da ferramenta. Distinguir uma CLI de teste de uma tarefa com inferência real. Exercite também a falta de permissão, saída inválida e inatividade.
 4. Abra preferências de 0.1.4 com a nova versão, confirme visibilidade e limite herdado, depois reverta e retorne. Uma rota sem representação antiga não pode ativar outro provedor. Um recibo incerto não deve relançar o trabalho.
 
+## Regressões da 0.4.0
+
+- Em `test_fresh_review_per_admission`, mudar o arquivo de `v1` para `v2` e manter o objetivo. Outra admissão recebe `v2`; consultar o primeiro ID recupera `v1`. Uma tentativa duplicada com outro título não dispara o executor.
+- `test_admission.py` disputa o mesmo recibo com dois supervisores e confere a consulta SQL da 0.3.0 após duas admissões. O processo antigo encontra o último ID. Não use dois gateways no mesmo perfil real.
+- O teste de RPC usa a autoridade do Hermes e inclui os clientes sem controle de sessão. A preferência é do perfil. A listagem de históricos é da conversa. Compare a resposta com e sem `history: true` para manter clientes antigos compatíveis.
+- Compare as contagens em `orch_execute`, `orch_status`, `/orch jobs` e `activity`. Mantenha o limite de seis segundos no gateway: o tempo gasto em validação e admissão já consome a janela da ferramenta. Não limite a duração do executor para fazer o teste passar.
+
 ## Regressões de revisão e controle
 
 - Crie arquivos de teste com valores aleatórios diferentes. Peça ao líder um único lote de revisões Neon somente leitura, uma por arquivo, e uma consulta adicional a um arquivo opcional ausente. Não dê o gabarito ao líder. Observe as chamadas sem recusar, reescrever ou completar solicitações no lugar dele. Verifique `required_files`, um único `job_id`, ordem dos resultados, limite de filhos, avisos e a íntegra dos arquivos antes e depois.

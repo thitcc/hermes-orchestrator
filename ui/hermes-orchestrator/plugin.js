@@ -50,6 +50,9 @@ const css = `
 .ho-panel button[role=switch]::after{content:'';width:30px;height:18px;flex:none;border-radius:12px;background:var(--ui-stroke-secondary);box-shadow:inset 0 0 0 1px var(--ui-stroke-secondary);background-image:radial-gradient(circle at 9px center,var(--ui-text-primary) 6px,transparent 7px)}
 .ho-panel button[aria-checked=true]::after{background-color:var(--ho-ink);background-image:radial-gradient(circle at 21px center,var(--ho-surface) 6px,transparent 7px)}
 .ho-settings:not(:empty){border-top:1px solid var(--ui-stroke-secondary);margin-top:6px}
+.ho-personal>div{padding:0 10px 7px;font-size:12px;color:var(--ui-text-secondary);line-height:1.45}.ho-personal>.ho-foot{font-size:11.5px;padding:5px 10px 0}.ho-personal>[role=status]{padding-top:4px;color:var(--ho-ink)}.ho-personal button[role=switch]{font-weight:550}
+.ho-confirm{display:flex;flex-wrap:wrap;align-items:center;gap:6px;flex-basis:100%;padding:7px 9px;border-radius:8px;line-height:1.45;background:color-mix(in srgb,var(--ui-text-primary) 6%,transparent);margin-top:6px;color:var(--ui-text-primary)}.ho-confirm span{flex-basis:100%;white-space:normal}.ho-confirm button{width:auto;min-width:44px;min-height:30px;padding:4px 7px;border-radius:7px;font-size:12px;background:var(--ho-surface)}.ho-confirm button:last-child{color:var(--ui-status-warning,var(--ui-text-primary))}
+.ho-panel .ho-confirm{margin:5px 5px 7px}.ho-panel .ho-clean{font-size:12px;padding:4px 10px;color:var(--ho-ink)}
 .ho-role{display:grid;grid-template-columns:minmax(0,1fr) 90px;gap:4px 6px;margin:7px 5px 10px}
 .ho-role>span,.ho-role small{grid-column:1/-1;font-size:12px;color:var(--ui-text-secondary);overflow-wrap:anywhere}
 .ho-role small{font-size:11.5px}
@@ -82,6 +85,7 @@ const css = `
 @media(pointer:coarse){.ho-trigger[popover]{height:44px;min-width:44px}.ho-trigger:not([popover])::after{position:absolute;content:'';inset:-7px -3px}}
 `;
 const paths = {
+  filter: "M3 5h18l-7 8v5l-4 2v-7Z",
   down: "M5 9l7 7 7-7",
   search: "M16 16l5 5M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0",
   right: "M9 5l7 7-7 7",
@@ -404,11 +408,149 @@ function locate(root, btn, panel, state, pos) {
     ) +
     "px";
 }
+async function retentionRequest(id, params) {
+  const value = await host.request("plugin.hermes-orchestrator.retention", {
+    session_id: id,
+    ...params,
+  });
+  if (
+    value?.error ||
+    typeof value?.save !== "boolean" ||
+    typeof value?.has_saved !== "boolean"
+  )
+    throw Error();
+  return value;
+}
+// The preference belongs to the owner, not the chat settings revision. Re-read
+// on each menu mount; never show another chat's cached preference or notices.
+function PersonalSettings({ id, dismiss }) {
+  const [clearing, confirm] = useState(false),
+    toggle = useRef(),
+    ask = useRef(),
+    keep = useRef(),
+    target = useRef();
+  function back() {
+    target.current = ask;
+    confirm(false);
+  }
+  useLayoutEffect(() => {
+    if (clearing) {
+      dismiss.current = back;
+      keep.current?.focus();
+    } else if (target.current) {
+      target.current.current?.focus();
+      target.current = null;
+    }
+    return () => {
+      dismiss.current = null;
+    };
+  });
+  const [value, update] = useState(null),
+    [pending, wait] = useState(false),
+    [notice, notify] = useState("");
+  useEffect(() => {
+    let disposed = false;
+    retentionRequest(id, {})
+      .then((v) => {
+        if (!disposed) update(v);
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+    };
+  }, [id]);
+  if (!value) return null;
+  async function change(clear) {
+    confirm(false);
+    wait(true);
+    notify("");
+    try {
+      const next = await retentionRequest(
+        id,
+        clear ? { clear: true } : { save: !value.save },
+      );
+      update(next);
+      target.current = toggle;
+      if (clear) {
+        notify("Saved summaries cleared.");
+        // Another open composer can have a summary for the same owner. Each
+        // must use its own session authorization when refreshing its list.
+        queryClient.invalidateQueries({
+          predicate: ({ queryKey: key }) =>
+            key[0] === "hermes-orchestrator" && key[3] === "activity",
+        });
+        return;
+      }
+      notify(
+        next.save
+          ? "Saving is on for future batches."
+          : next.has_saved
+            ? "Saving is off. Existing summaries stay until they expire."
+            : "Saving is off.",
+      );
+    } catch {
+      target.current = clear ? ask : toggle;
+      notify("Change not confirmed. Reopen settings to check.");
+    } finally {
+      wait(false);
+    }
+  }
+  return h(
+    "div",
+    { className: "ho-settings ho-personal" },
+    h(
+      "div",
+      { className: "ho-foot" },
+      "Personal settings · All chats in this profile",
+    ),
+    h(
+      "button",
+      {
+        type: "button",
+        role: "switch",
+        "aria-checked": value.save,
+        disabled: pending,
+        ref: toggle,
+        onClick: () => change(false),
+      },
+      "Save execution summaries",
+    ),
+    h(
+      "div",
+      null,
+      "Keep new summaries for 30 days. Each stays in its original chat. No prompts, outputs or transcripts.",
+    ),
+    value.has_saved &&
+      (clearing
+        ? h(
+            "div",
+            { className: "ho-confirm" },
+            h("b", null, "Clear saved summaries for all chats?"),
+            h(
+              "span",
+              null,
+              "Chat history and duplicate protection stay intact. This can’t be undone.",
+            ),
+            tool("Keep", back, { ref: keep }),
+            tool("Clear summaries", () => change(true)),
+          )
+        : tool(
+            "Clear saved summaries…",
+            () => {
+              notify("");
+              confirm(true);
+            },
+            { className: "ho-clean", ref: ask, disabled: pending },
+          )),
+    notice && h("div", { role: "status" }, notice),
+  );
+}
 function Control({ id }) {
   const root = useRef(),
     btn = useRef(),
     menu = useRef(),
     backTo = useRef(),
+    dismissClear = useRef(),
     drag = useRef(),
     moved = useRef(false),
     waiting = useRef(false),
@@ -551,7 +693,8 @@ function Control({ id }) {
         picked = true;
       }
       const committed = await read({ changes, version: state.version });
-      if (alive.current) accept(committed);
+      if (alive.current)
+        accept({ summary_version: state.summary_version, ...committed });
     } catch (e) {
       if (!alive.current) return;
       fail(
@@ -620,6 +763,7 @@ function Control({ id }) {
         e.stopPropagation();
         e.preventDefault();
         if (view) return back();
+        if (dismissClear.current) return dismissClear.current();
         show(false);
         b.focus({ preventScroll: true });
       }
@@ -659,7 +803,18 @@ function Control({ id }) {
           error + " Retry",
         )
       : null;
-  if (state.hidden) return null;
+  const history = state.summary_version === 1;
+  const activity =
+    (history || state.enabled) &&
+    h(Activity, {
+      id,
+      busy: !!busy,
+      history,
+      hidden: state.hidden,
+      off: !state.enabled,
+    });
+  if (state.hidden)
+    return h("div", { className: "ho-root" }, h("style", null, css), activity);
   const floating = state.enabled && state.floating;
   function start(e) {
     if (!floating || blocked || drag.current || e.button !== 0 || !e.isPrimary)
@@ -850,17 +1005,17 @@ function Control({ id }) {
       "data-saving": saving,
     },
     h("style", null, css),
-    state.enabled && h(Activity, { id, busy: !!busy }),
+    activity,
     h(
       "button",
       {
         ref: btn,
         type: "button",
         className: "ho-trigger" + (floating && state.text ? " ho-text" : ""),
-        title: state.enabled ? pair : "Enable Orchestrator",
+        title: state.enabled ? pair : "Orchestrator settings",
         "aria-label": state.enabled
-          ? "Orchestrator: " + pair
-          : "Enable Orchestrator",
+          ? "Orchestrator settings: " + pair
+          : "Orchestrator settings",
         "aria-pressed": state.enabled,
         "aria-expanded": open,
         "aria-haspopup": "dialog",
@@ -997,6 +1152,9 @@ function Control({ id }) {
                   },
                   "Reset position",
                 ),
+              history &&
+                open &&
+                h(PersonalSettings, { id, dismiss: dismissClear }),
             ),
       busy && h("p", null, "Wait for the current turn to finish."),
       (catalogError || error) &&
@@ -1006,21 +1164,71 @@ function Control({ id }) {
 }
 const activityCss = `
 .ho-jobs{width:100%;min-width:0;overflow:hidden;container-type:inline-size;border-bottom:1px solid var(--ui-stroke-secondary);font:inherit;font-size:12px;font-weight:450;line-height:1.42;color:var(--ui-text-primary);--ho-muted:var(--ui-text-secondary);--ho-hover:color-mix(in srgb,currentColor 6%,transparent)}
-.ho-jobs button,.ho-jobs .ho-meta{font:inherit;color:inherit;text-align:left;background:none;border:0;width:100%;display:flex;align-items:center;gap:7px;min-height:32px;padding:5px 11px;cursor:pointer}
+.ho-jobs button{font:inherit;color:inherit;text-align:left;background:none;border:0;width:100%;display:flex;align-items:center;gap:7px;min-height:32px;padding:5px 11px;cursor:pointer}
 .ho-jobs button:hover,.ho-jobs .ho-task[aria-expanded=true]{background:var(--ho-hover)}.ho-jobs button:focus-visible{outline:2px solid var(--ui-accent);outline-offset:-2px}
 .ho-jobs svg{flex:none}.ho-jobs time{margin-left:auto;font-size:12px;color:var(--ho-muted);font-variant-numeric:tabular-nums;white-space:nowrap}
 .ho-jobs .ho-summary{color:var(--ho-muted);flex-wrap:wrap;row-gap:2px}.ho-summary strong,.ho-highlight{font-weight:610;color:var(--ho-ink)}
 .ho-runs{max-height:min(360px,43dvh);overflow:auto;overscroll-behavior:contain;padding:0 5px 5px;scrollbar-width:thin}
-.ho-jobs .ho-meta{color:var(--ho-muted);flex-wrap:wrap;cursor:auto;overflow-wrap:anywhere;padding-inline:25px 10px}.ho-meta span{margin-left:auto;white-space:nowrap}
+.ho-meta{color:var(--ho-muted);margin:0 9px 4px 26px;padding:6px 0 9px;line-height:1.6;border-bottom:1px solid var(--ui-stroke-secondary);overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.ho-notice{display:flex;gap:6px;margin-top:6px;color:var(--ui-text-primary)}.ho-notice svg{margin-top:2px}.ho-meta strong{font-weight:550;color:var(--ui-text-primary)}
+.ho-pair,.ho-line{display:flex;align-items:center;flex-wrap:wrap;gap:2px 6px}.ho-pair{color:var(--ui-text-primary);margin-bottom:2px}.ho-line{justify-content:space-between}
+.ho-status span{white-space:nowrap}.ho-jobs .ho-summary{min-height:34px}
 .ho-jobs .ho-task{padding:6px 9px 6px 23px;font-size:13px;border-radius:7px}.ho-task > span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ho-task small{display:block;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;color:var(--ho-muted)}
-.ho-task[data-state=completed],.ho-task[data-state=queued]{color:var(--ho-muted)}.ho-task[data-state=completed] svg:first-child{color:var(--ui-green,var(--ho-muted))}.ho-task[data-state=running] svg:first-child{color:var(--ho-ink)}.ho-task:is([data-state=warning],[data-state=failed],[data-state=interrupted]) svg:first-child{color:var(--ui-orange,var(--ho-muted))}
-.ho-batch{border-top:1px solid var(--ui-stroke-secondary)}.ho-batch>button{font-weight:600}.ho-batch>button>span{white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.ho-task[data-state=completed],.ho-task[data-state=queued]{color:var(--ho-muted)}.ho-task[data-state=completed] svg:first-child{color:var(--ui-green,var(--ho-muted))}.ho-task[data-state=running] svg:first-child{color:var(--ho-ink)} .ho-jobs :is([data-state=warning],[data-state=stopping],[data-state=interrupted]) :is(svg:first-child,small),.ho-status :is([data-state=warning],[data-state=stopping],[data-state=interrupted]){color:var(--ui-status-warning,var(--ho-muted))}
+.ho-task[data-state=failed] :is(svg:first-child,small),.ho-status [data-state=failed]{color:var(--ui-red,var(--ui-text-primary))}
+.ho-jobs .ho-filter{width:auto;padding:4px 7px;margin-left:19px;color:var(--ho-ink);border-radius:8px;font-weight:540}.ho-filter>span{display:flex;align-items:center;gap:6px}.ho-jobs .ho-filter[aria-pressed=true]{background:var(--ho-tint)}
+.ho-batch{border-top:1px solid var(--ui-stroke-secondary)}.ho-batch>button{font-weight:600;flex-wrap:wrap}.ho-batch .ho-cut{max-width:60%}.ho-batch .ho-status{font-weight:450;color:var(--ho-muted)}
 .ho-detail{margin:3px 10px 7px 44px;border-bottom:1px solid var(--ui-stroke-secondary);padding:4px 0 8px;overflow-wrap:anywhere;white-space:pre-wrap;color:var(--ho-muted);user-select:text}
-.ho-detail .ho-tools{display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin-block:3px;color:var(--ho-ink)}.ho-detail button{min-height:30px;width:auto;border-radius:6px;padding:4px 6px}.ho-detail button[aria-pressed=true]{background:var(--ho-tint)}.ho-detail button:disabled{opacity:.6;cursor:default}.ho-detail .ho-stop{margin-left:auto;color:var(--ui-orange,var(--ui-text-primary))}.ho-detail strong{color:var(--ui-text-primary);font-weight:600;margin-right:auto}.ho-detail [role=alert]{color:var(--ui-text-primary)}.ho-detail time{margin-left:0;margin-right:10px;font-size:11px}
-@container (max-width:610px){.ho-detail{margin-left:16px}.ho-summary .ho-status{flex-basis:100%;order:5;padding-left:20px;font-size:11.5px}.ho-jobs .ho-meta,.ho-jobs .ho-task{padding-left:10px}.ho-jobs .ho-meta{gap:2px 6px}.ho-jobs .ho-meta span{margin-left:0}.ho-jobs .ho-meta span::before{content:"· "}.ho-jobs button{min-height:44px}.ho-runs{max-height:min(350px,41dvh)}}
-@media(pointer:coarse){.ho-jobs button{min-height:44px}}
+.ho-detail .ho-tools{display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin-block:3px;color:var(--ho-ink)}.ho-detail button{min-height:30px;width:auto;border-radius:6px;padding:4px 6px}.ho-detail button[aria-pressed=true]{background:var(--ho-tint)}.ho-detail button:disabled{opacity:.6;cursor:default}.ho-detail strong{color:var(--ui-text-primary);font-weight:600;margin-right:auto}.ho-detail time{margin-left:0;margin-right:10px;font-size:11px}
+.ho-stop{margin-left:auto;color:var(--ui-status-warning,var(--ui-text-primary))}.ho-stop button{width:auto;min-height:30px;border-radius:7px;padding:4px 7px;margin-left:auto}.ho-jobs [role=alert]{padding-block:6px;color:var(--ui-red,var(--ui-text-primary))}
+@container (max-width:610px){.ho-jobs .ho-filter{margin-left:3px}.ho-detail{margin-left:16px}.ho-jobs .ho-status{flex-basis:100%;order:5;padding-left:20px;font-size:11.5px}.ho-jobs .ho-task{padding-left:10px}.ho-meta{margin-inline:10px 8px}.ho-pair{font-size:11.5px}.ho-jobs button,.ho-jobs .ho-summary{min-height:44px}.ho-runs{max-height:min(350px,41dvh)}}
+@media(pointer:coarse){.ho-jobs button,.ho-jobs .ho-summary{min-height:44px}}
 `;
-const runningJob = (job) => ["running", "stopping"].includes(job.state);
+const runningJob = (job) =>
+  job.items.length > 0 && ["running", "stopping"].includes(job.state);
+const receipt = (job) => ["receipt", "uncertain"].includes(job.availability);
+const reused = (job) =>
+  job.items.length > 0 &&
+  !runningJob(job) &&
+  Number.isFinite(job.reused_age_ms) &&
+  job.reused_age_ms >= 0;
+function historyLabel(job) {
+  if (reused(job))
+    return `Reused · ${duration(job.reused_age_ms).replace(/m 0s$/, "m")} ago`;
+  if (job.availability === "summary_only") return "Summary only";
+  if (job.availability === "receipt") return "Receipt only";
+  if (job.availability === "uncertain") return "Outcome unknown";
+  return "";
+}
+function Receipt({ job }) {
+  const finished = job.availability === "receipt";
+  return h(
+    "div",
+    { className: "ho-meta" },
+    h(
+      "strong",
+      null,
+      finished
+        ? "Batch finished · Results unavailable"
+        : "Completion not confirmed",
+    ),
+    h(
+      "div",
+      null,
+      finished
+        ? "Only the receipt remains. Counts and duration are unavailable."
+        : "The gateway stopped before the outcome was recorded. Check your files before retrying.",
+      " No tasks were resubmitted.",
+    ),
+  );
+}
+const endTime = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
 const moving = (task) => ["running", "stopping"].includes(task.state);
 function duration(ms) {
   if (!Number.isFinite(ms)) return "—";
@@ -1035,10 +1243,12 @@ function marker(kind) {
     open: "m5 9 7 7 7-7",
     closed: "m9 5 7 7-7 7",
     running: "M20 12a8 8 0 1 1-8-8l3 1M12 10v4m-2-2h4",
+    archive: "M3 4h18v4H3zM5 8v12h14V8M10 12h4",
     queued: "M12 3a9 9 0 1 1-.1 0M12 7v5l3 2",
     completed: "m4 12 5 5L20 6",
     stopping: "M6 6h12v12H6Z",
     warning: "M12 3 2 20h20ZM12 9v4m0 3v.2",
+    failed: "M12 3a9 9 0 1 1-.1 0M9 9l6 6m0-6-6 6",
     route:
       "M5 9a3 3 0 1 1 0-6 3 3 0 1 1 0 6Zm14 12a3 3 0 1 1 0-6 3 3 0 1 1 0 6ZM8 6h8a3 3 0 1 1 0 6H8a3 3 0 1 0 0 6h8",
   };
@@ -1071,23 +1281,56 @@ function activityRequest(id, params = {}) {
       return result;
     });
 }
-function summary(items, live, leader, age) {
-  const count = (state) => items.filter((t) => t.state === state).length;
+// Only terminal states prove an outcome on older gateways. Never promote
+// a batch's legacy `completed` or `ok` fields to a count of successes.
+const outcomes = ["completed", "failed", "warning", "cancelled", "interrupted"];
+function metrics(job) {
+  if (job.summary) return job.summary;
+  const count = (key) => job.items.filter((t) => t.state === key).length;
+  return {
+    counts: Object.fromEntries(outcomes.map((key) => [key, count(key)])),
+    running: count("running"),
+    stopping: count("stopping"),
+    queued: count("queued"),
+    total: job.items.length,
+    elapsed_ms: job.elapsed_ms,
+    route: job,
+    limit: job.limit,
+  };
+}
+function progress(rows) {
+  const total = rows.reduce((n, row) => n + row.total, 0);
+  const done = rows.reduce(
+    (n, row) => n + outcomes.reduce((sum, key) => sum + row.counts[key], 0),
+    0,
+  );
+  return `${done}/${total}`;
+}
+function summary(rows, live, leader, age, expanded, label) {
+  const count = (key) =>
+    rows.reduce(
+      (n, row) => n + (outcomes.includes(key) ? row.counts[key] : row[key]),
+      0,
+    );
   const number = (key, label = key) =>
-    count(key) ? `${count(key)} ${label}` : "";
-  return [
+    count(key) &&
+    h("span", { key, "data-state": key }, `${count(key)} ${label}`);
+  const parts = [
+    label,
     leader && "Leader working",
-    live && `${count("running")} running`,
-    number("queued"),
-    number("stopping"),
-    number("warning", count("warning") === 1 ? "warning" : "warnings"),
+    live && number("running"),
+    live && number("stopping"),
+    live && number("queued"),
+    !live &&
+      (expanded || (!count("warning") && !count("failed"))) &&
+      number("completed", "succeeded"),
     number("failed"),
-    number("interrupted"),
+    number("warning", count("warning") === 1 ? "warning" : "warnings"),
     number("cancelled"),
+    number("interrupted"),
     live && Number.isFinite(age) && `Last activity ${duration(age)} ago`,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  ].filter(Boolean);
+  return parts.flatMap((part, i) => (i ? [" · ", part] : [part]));
 }
 function tool(label, onClick, attrs = {}) {
   return h("button", { type: "button", onClick, ...attrs }, label);
@@ -1124,51 +1367,103 @@ function Prompt({ data, queued }) {
         : "Prompt unavailable",
   );
 }
-function StopTask({ id, job, task, refresh }) {
+function StopAction({ id, job, task, refresh, onAsk, hasDetail }) {
   const [phase, set] = useState("idle"),
-    ask = phase === "confirm",
+    asking = phase === "confirm",
     pending = phase === "pending",
-    keep = useRef(null);
+    requested = phase === "requested",
+    trigger = useRef(null),
+    keep = useRef(null),
+    restore = useRef(false);
+  const label = task ? "Stop task" : "Cancel batch";
+  useEffect(() => {
+    if (asking && hasDetail) set("idle");
+  }, [asking, hasDetail]);
   useLayoutEffect(() => {
-    if (ask) keep.current?.focus({ preventScroll: true });
-  }, [ask]);
+    if (asking) keep.current?.focus();
+    else if (restore.current) {
+      trigger.current?.focus();
+      restore.current = false;
+    }
+  }, [phase]);
+  function dismiss() {
+    restore.current = true;
+    set("idle");
+  }
   async function stop() {
     set("pending");
     try {
-      await activityRequest(id, {
-        action: "stop",
+      const reply = await activityRequest(id, {
         job_id: job.job_id,
-        index: task.index,
+        ...(task
+          ? { action: "stop", index: task.index }
+          : { action: "cancel" }),
       });
+      if (reply.error || reply.ok === false) throw Error();
       set("requested");
     } catch {
+      restore.current = true;
       set("error");
     } finally {
       refresh();
     }
   }
-  if (ask)
+  if (asking)
     return h(
       "div",
-      { className: "ho-tools", role: "group", "aria-label": "Confirm stop" },
-      h("strong", null, "Stop this task? Changes won’t be undone."),
-      tool("Keep", () => set("idle"), { ref: keep }),
-      tool("Stop", stop, { className: "ho-stop" }),
+      {
+        className: "ho-confirm",
+        role: "group",
+        "aria-label": "Confirm stop",
+        onKeyDown: (e) => {
+          if (e.key === "Escape") {
+            e.stopPropagation();
+            e.preventDefault();
+            dismiss();
+          }
+        },
+      },
+      h(
+        "span",
+        null,
+        task
+          ? "Stop this task? Changes won’t be undone."
+          : "Cancel all unfinished tasks? Queued tasks won’t start. Changes won’t be undone.",
+      ),
+      tool("Keep running", dismiss, {
+        ref: keep,
+      }),
+      tool(label, stop),
     );
   return h(
     "div",
     { className: "ho-stop" },
-    phase === "error" &&
-      h("span", { role: "alert" }, "Could not confirm stop. "),
     tool(
-      phase === "requested" ? "Stop requested" : "Stop task",
-      () => set("confirm"),
-      { className: "ho-stop", disabled: pending || phase === "requested" },
+      requested ? "Stop requested" : label,
+      () => {
+        onAsk?.();
+        set("confirm");
+      },
+      {
+        ref: trigger,
+        disabled: pending || requested,
+      },
     ),
+    phase === "error" &&
+      h(
+        "div",
+        { role: "alert" },
+        "Stop request failed. No stop was confirmed. Check activity, then try again.",
+      ),
   );
 }
 // Never render private context, reasoning, tool arguments or raw tool results.
 // Only display the native activity sequence and the adapter's public task/result.
+function resultText(data) {
+  return [data?.warning || data?.error, data?.output]
+    .filter(Boolean)
+    .join("\n");
+}
 function SessionView({ id, scope, data }) {
   const { subagent_id, child_session_id } = data;
   const session = useQuery(
@@ -1228,7 +1523,7 @@ function SessionView({ id, scope, data }) {
     session.data
       ? session.data.rows.map((line, i) => h("div", { key: i }, line))
       : "Loading…",
-    data.output && h("div", null, data.output),
+    resultText(data) && h("div", null, resultText(data)),
   );
 }
 function Detail({ id, job, task, age, refresh, scope }) {
@@ -1248,12 +1543,18 @@ function Detail({ id, job, task, age, refresh, scope }) {
         task.subagent_id,
         task.child_session_id,
       ],
-      queryFn: () =>
-        activityRequest(id, {
+      queryFn: async () => {
+        const detail = await activityRequest(id, {
           job_id: job.job_id,
           index: task.index,
           action: "detail",
-        }),
+        });
+        // A failed review may carry an unverified candidate, not a usable answer.
+        return ["completed", "warning"].includes(task.state) &&
+          detail.code !== "review_required"
+          ? detail
+          : { ...detail, output: "" };
+      },
       gcTime: 0,
       retry: false,
       refetchInterval: active && tab === "view" ? 4000 : false,
@@ -1277,7 +1578,9 @@ function Detail({ id, job, task, age, refresh, scope }) {
       ? "Waiting for the executor to stop."
       : active
         ? `Running for ${duration(task.elapsed_ms + age)} · Last activity ${duration(task.activity_ms + age)} ago`
-        : data?.error || data?.output || caps(task.state);
+        : resultText(data) || caps(task.state);
+  if (task.state === "cancelled" && task.started === false)
+    content = "Cancelled before starting. No executor ran.";
   if (tab === "prompt" && data) content = h(Prompt, { data, queued });
   if (tab === "view" && data)
     content = linked
@@ -1298,9 +1601,7 @@ function Detail({ id, job, task, age, refresh, scope }) {
               event.stage,
             ),
           ),
-          data.error ||
-            data.output ||
-            (!data.events?.length && "No activity recorded."),
+          resultText(data) || (!data.events?.length && "No activity recorded."),
         );
   if (isError)
     content = h("span", { role: "alert" }, "Task details unavailable.");
@@ -1324,25 +1625,124 @@ function Detail({ id, job, task, age, refresh, scope }) {
       !queued && choose("view", linked ? "View session" : "View activity"),
       choose("prompt", queued ? "Task" : "Prompt"),
       (queued || task.state === "running") &&
-        h(StopTask, { id, job, task, refresh }),
+        h(StopAction, { id, job, task, refresh }),
     ),
+    task.stop_requested &&
+      task.state === "completed" &&
+      h("div", null, "Succeeded after the stop request."),
     content,
   );
 }
 function TaskList({ job, age, ...props }) {
-  const [selected, select] = useState(null);
+  const [selected, select] = useState(null),
+    [issues, filter] = useState(false);
+  const attention = job.items.filter((t) =>
+    ["warning", "failed"].includes(t.state),
+  );
+  if (receipt(job)) return h(Receipt, { job });
+  const { route, limit, peak, queued_initial } = metrics(job);
   const label = (model, level) =>
-    `${model === "neon" ? "Gemini 4 Neon" : model} · ${level === "none" ? "Off" : caps(level)}`;
+    [model === "neon" ? "Gemini 4 Neon" : model, level && caps(level)]
+      .filter(Boolean)
+      .join(" · ");
   return h(
     "div",
     null,
     h(
       "div",
       { className: "ho-meta" },
-      `${label(job.lead, job.lead_effort)} → ${label(job.executor, job.effort)}`,
-      h("span", null, `Limit ${job.limit}`),
+      route?.lead &&
+        route.executor &&
+        h(
+          "div",
+          { className: "ho-pair" },
+          h("span", null, label(route.lead, route.lead_effort)),
+          " → ",
+          h("span", null, label(route.executor, route.effort)),
+        ),
+      h(
+        "div",
+        { className: "ho-line" },
+        h(
+          "span",
+          null,
+          Number.isInteger(peak)
+            ? `Peak ${peak} of ${limit}`
+            : Number.isInteger(limit) && `Limit ${limit}`,
+          Number.isInteger(queued_initial) &&
+            ` · ${queued_initial} initially queued`,
+        ),
+        props.history &&
+          runningJob(job) &&
+          job.items.some((t) => ["running", "queued"].includes(t.state)) &&
+          h(StopAction, {
+            id: props.id,
+            job,
+            refresh: props.refresh,
+            onAsk: () => select(null),
+            hasDetail: selected !== null,
+          }),
+      ),
+      !runningJob(job) &&
+        job.summary?.stop_requested &&
+        h(
+          "div",
+          { className: "ho-notice" },
+          job.items.some(
+            (t) =>
+              t.stop_requested && ["completed", "warning"].includes(t.state),
+          )
+            ? "Some tasks finished before they could stop."
+            : "Stop requested. Completed results were kept.",
+        ),
+      props.off &&
+        runningJob(job) &&
+        h(
+          "div",
+          { className: "ho-notice" },
+          "Orchestrator is off. This batch and its queue will continue.",
+        ),
+      reused(job) &&
+        h(
+          "div",
+          { className: "ho-notice" },
+          "Previous result reused. No new tasks were started.",
+        ),
+      job.save_failed &&
+        h(
+          "div",
+          { className: "ho-notice", role: "status" },
+          "Summary not saved. This batch’s results are unchanged.",
+        ),
+      job.availability === "summary_only" &&
+        h(
+          "div",
+          { className: "ho-notice" },
+          marker("archive"),
+          h(
+            "span",
+            null,
+            Number.isFinite(job.ended_at) &&
+              `${endTime.format(job.ended_at * 1000)} · `,
+            "Task details and outputs are unavailable.",
+          ),
+        ),
     ),
-    job.items.map((t) => {
+    attention.length > 0 &&
+      tool(
+        h(
+          "span",
+          null,
+          icon("filter"),
+          issues ? "Show all tasks" : `Needs attention (${attention.length})`,
+        ),
+        () => {
+          select(null);
+          filter(!issues);
+        },
+        { className: "ho-filter", "aria-pressed": issues },
+      ),
+    (issues && attention.length ? attention : job.items).map((t) => {
       const expanded = selected === t.index;
       const status =
         t.state === "running"
@@ -1385,7 +1785,11 @@ function TaskList({ job, age, ...props }) {
             null,
             t.state === "queued"
               ? "Queued"
-              : duration(t.elapsed_ms + (moving(t) ? age : 0)),
+              : t.started === false
+                ? "Not started"
+                : t.state === "cancelled" && t.elapsed_ms === 0
+                  ? "—"
+                  : duration(t.elapsed_ms + (moving(t) ? age : 0)),
           ),
           arrow(expanded),
         ),
@@ -1394,28 +1798,46 @@ function TaskList({ job, age, ...props }) {
     }),
   );
 }
-function BatchGroup({ job, age, ...props }) {
-  const [show, toggle] = useState(runningJob(job));
+function BatchGroup({ job, age, grouped, ...props }) {
+  const live = runningJob(job),
+    [show, toggle] = useState(live);
+  const row = metrics(job);
   return h(
     "div",
-    { className: "ho-batch" },
-    h(
-      "button",
-      { type: "button", "aria-expanded": show, onClick: () => toggle(!show) },
-      arrow(show),
+    { className: grouped ? "ho-batch" : undefined },
+    grouped &&
       h(
-        "span",
-        null,
-        `${job.items[0]?.title || "Batch"} · ${job.job_id.slice(0, 6)}`,
+        "button",
+        { type: "button", "aria-expanded": show, onClick: () => toggle(!show) },
+        arrow(show),
+        h(
+          "span",
+          { className: "ho-cut" },
+          `${job.items[0]?.title || "Batch"} · ${job.job_id.slice(0, 6)}`,
+        ),
+        !receipt(job) && progress([row]),
+        h(
+          "span",
+          { className: "ho-status" },
+          receipt(job)
+            ? historyLabel(job)
+            : summary(
+                [row],
+                live,
+                false,
+                job.activity_ms + age,
+                show,
+                historyLabel(job),
+              ),
+        ),
+        !receipt(job) &&
+          h("time", null, duration(row.elapsed_ms + (live ? age : 0))),
       ),
-      `${job.completed}/${job.total}`,
-      h("time", null, duration(job.elapsed_ms + (runningJob(job) ? age : 0))),
-    ),
-    show && h(TaskList, { job, age, ...props }),
+    (!grouped || show) && h(TaskList, { job, age, ...props }),
   );
 }
 let mountId = 0;
-function Activity({ id, busy }) {
+function Activity({ id, busy, history, hidden, off }) {
   const [scope] = useState(() => ++mountId),
     [open, toggle] = useState(false),
     [now, tick] = useState(Date.now);
@@ -1424,12 +1846,21 @@ function Activity({ id, busy }) {
     leftovers = useRef(new Set());
   const query = useQuery(
     {
-      queryKey: ["hermes-orchestrator", id, scope],
+      queryKey: ["hermes-orchestrator", id, scope, "activity", history],
       queryFn: async () => {
-        const { jobs } = await activityRequest(id);
+        const { jobs } = await activityRequest(
+          id,
+          history ? { history: true } : {},
+        );
         if (!Array.isArray(jobs)) throw Error("Invalid activity");
         return jobs.filter(
-          (job) => Array.isArray(job.items) && job.items.length,
+          (job) =>
+            Array.isArray(job.items) &&
+            (job.items.length ||
+              (history &&
+                (receipt(job) ||
+                  (job.availability === "summary_only" &&
+                    job.summary?.counts)))),
         );
       },
       gcTime: 0,
@@ -1490,6 +1921,7 @@ function Activity({ id, busy }) {
     const timer = setInterval(() => tick(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [!!live.length, query.isError]);
+  if (hidden && !live.length) return null;
   if (query.isError)
     return h(
       "section",
@@ -1503,17 +1935,26 @@ function Activity({ id, busy }) {
     );
   if (!current) return null;
   const age = Math.max(0, now - query.dataUpdatedAt),
-    items = (live.length ? live : [current]).flatMap((j) => j.items),
-    done = items.filter((t) => !moving(t) && t.state !== "queued").length;
+    rows = (live.length ? live : [current]).map(metrics);
   const elapsed = live.length
-    ? Math.max(...live.map((j) => j.elapsed_ms)) + age
-    : current.elapsed_ms;
+    ? Math.max(...rows.map((row) => row.elapsed_ms)) + age
+    : rows[0].elapsed_ms;
   const last = live.length
     ? Math.min(...live.map((j) => j.activity_ms)) + age
     : null;
   return h(
     "section",
-    { className: "ho-jobs", "aria-label": "Orchestration" },
+    {
+      className: "ho-jobs",
+      "aria-label": "Orchestration",
+      onKeyDown: (e) => {
+        if (open && e.key === "Escape") {
+          e.stopPropagation();
+          toggle(false);
+          e.currentTarget.querySelector(".ho-summary").focus();
+        }
+      },
+    },
     h("style", null, activityCss),
     h(
       "button",
@@ -1528,38 +1969,41 @@ function Activity({ id, busy }) {
       h(
         "strong",
         null,
-        `${active ? "Orchestration" : "Previous orchestration"} ${done}/${items.length}`,
+        `${active ? "Orchestration" : "Previous orchestration"}${receipt(current) ? "" : " " + progress(rows)}`,
       ),
       h(
         "span",
         { className: "ho-status" },
-        summary(items, !!live.length, leader, last),
+        receipt(current)
+          ? historyLabel(current)
+          : summary(
+              rows,
+              !!live.length,
+              leader,
+              last,
+              open,
+              historyLabel(current),
+            ),
       ),
-      h("time", null, duration(elapsed)),
+      !receipt(current) && h("time", null, duration(elapsed)),
     ),
     open &&
       h(
         "div",
         { className: "ho-runs" },
-        jobs.length === 1
-          ? h(TaskList, {
-              key: current.job_id,
-              job: current,
-              age,
-              id,
-              scope,
-              refresh: query.refetch,
-            })
-          : [...live, ...jobs.filter((j) => !runningJob(j))].map((job) =>
-              h(BatchGroup, {
-                key: job.job_id,
-                job,
-                age,
-                id,
-                scope,
-                refresh: query.refetch,
-              }),
-            ),
+        [...live, ...jobs.filter((j) => !runningJob(j))].map((job) =>
+          h(BatchGroup, {
+            key: job.job_id,
+            grouped: jobs.length > 1,
+            job,
+            age,
+            id,
+            scope,
+            refresh: query.refetch,
+            history,
+            off,
+          }),
+        ),
       ),
   );
 }

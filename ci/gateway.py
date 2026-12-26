@@ -30,6 +30,16 @@ def query(path, sql):
         return db.execute(sql).fetchall()
 
 
+def tool_result(text, started):
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        timeout = any(k in text.lower() for k in ("timed out", "timeout", "deadline"))
+        reason = "host timeout" if timeout else "non-JSON tool result"
+        elapsed = time.monotonic() - started
+        raise AssertionError(f"{reason} after {elapsed:.2f}s (round trip)") from None
+
+
 async def control(home, verb, **params):
     async with asyncio.timeout(30 if verb == "identify" else 5):
         reader, writer = await asyncio.open_unix_connection(home / "gateway.sock")
@@ -97,6 +107,13 @@ async def check(home, work, desc, peer):
 
         a, b = await create("A"), await create("B")
         assert a != b
+        retention = "plugin.hermes-orchestrator.retention"
+        initial = await rpc(retention, session_id=a)
+        assert initial["save"] is False and initial["has_saved"] is False
+        if not peer.cancel:
+            changed = await rpc(retention, session_id=b, save=True)
+            assert changed["save"] is True and changed["has_saved"] is False
+            assert (await rpc(retention, session_id=a)) == changed
         settings = "plugin.hermes-orchestrator.settings"
         assert ROUTE in (await rpc(settings, session_id=a, catalog=True))["models"]
         snap = await rpc("session.resume", session_id=a)
@@ -153,6 +170,15 @@ async def check(home, work, desc, peer):
         async def batch():
             (row,) = (await activity())["jobs"]
             assert row["job_id"] == peer.job and row["limit"] == CAP
+            assert row.get("admission_id") == turn[a], "missing or wrong admission"
+            summary = row["summary"]
+            assert summary["peak"] == summary["limit"] == CAP
+            assert summary["queued_initial"] == 1
+            assert summary["elapsed_ms"] == row["elapsed_ms"]
+            assert summary["total"] == row["total"] == len(TASKS)
+            assert sum(summary["counts"].values()) == row["completed"]
+            for state in ("queued", "running", "stopping"):
+                assert summary[state] == sum(i["state"] == state for i in row["items"])
             assert all(x not in str(row) for x in (*TASKS, "DATA_", "PROBE_CONTENT"))
             return row
 
@@ -161,7 +187,8 @@ async def check(home, work, desc, peer):
         for op in ("detail", "stop"):
             assert "error" in await activity(b, action=op, **target)
         current = await batch()
-        assert current.get("admission_id") == turn[a], "missing admission"
+        assert current["summary"]["running"] == CAP
+        assert current["summary"]["queued"] == 1
         items = current["items"]
         assert len(items) == len(TASKS)
         assert items[-1]["state"] == "queued" and items[-1]["elapsed_ms"] == 0
@@ -205,7 +232,9 @@ async def check(home, work, desc, peer):
             cancel = "cancel " + peer.job
             assert await slash(b, "jobs") == "No recent jobs."
             assert await slash(b, cancel) == "Unknown job."
-            assert await slash(a, "jobs") == f"{peer.job} · running · 0/{len(TASKS)}"
+            listing = await slash(a, "jobs")
+            prefix = f"{peer.job} · running · 0/{len(TASKS)}"
+            assert listing == prefix or listing.startswith(prefix + " · ")
             assert await slash(a, cancel) in ("stopping", "cancelled")
         else:
             assert time.monotonic() - peer.start > DEADLINE
@@ -240,7 +269,21 @@ async def check(home, work, desc, peer):
         )
         terminal = await batch()
         assert terminal["completed"] == len(TASKS)
+        summary = terminal["summary"]
+        assert summary["elapsed_ms"] >= current["summary"]["elapsed_ms"] > 0
+        assert summary["stop_requested"] is (peer.one or peer.cancel)
+        assert await activity(b) == {"jobs": []}
+        assert await slash(b, "jobs") == "No recent jobs."
+        listing = await slash(a, "jobs")
+        prefix = f"{peer.job} · {terminal['state']} · {len(TASKS)}/{len(TASKS)}"
+        assert listing.startswith(prefix + " · ")
         states = [r["state"] for r in terminal["items"]]
+        for state in ("completed", "warning", "failed", "cancelled", "interrupted"):
+            count = states.count(state)
+            assert summary["counts"][state] == count
+            if count:
+                label = "succeeded" if state == "completed" else state
+                assert f"{count} {label}" in listing
         if peer.one:
             assert states == [
                 "cancelled",
@@ -271,18 +314,43 @@ async def check(home, work, desc, peer):
                 and not page["running"]
                 and "DATA_1" in str(page["rows"])
             )
+        saved = await rpc(retention, session_id=a)
+        assert saved["save"] is (not peer.cancel)
+        assert saved["has_saved"] is (not peer.cancel)
+        verify(db, home, peer, a, b, summary)
+        if peer.reconnect:
+            # A later turn may inspect the old job, not claim it or run it again.
+            follow = await rpc(
+                "prompt.submit", session_id=a, input_id="status-A", text="CI_STATUS_A"
+            )
+            assert follow["status"] == "queued"
+            assert follow["admission_id"] and follow["admission_id"] != turn[a]
+            while (a, "status-A", "terminal", "completed") not in admissions():
+                await asyncio.sleep(0.05)
+            assert peer.status["job_id"] == peer.job
+            assert peer.status["summary"] == (await batch())["summary"] == summary
+            assert sorted(peer.started) == list(range(len(TASKS)))
+            assert len(admissions()) == 3
+            assert await rpc(retention, session_id=a) == saved
         await ws.close()
-        verify(db, home, peer, a, b)
 
 
-def verify(db, home, peer, a, b):
+def verify(db, home, peer, a, b, summary):
     tools = query(
         db, "SELECT session_id, content FROM messages WHERE role='tool' ORDER BY id"
     )
     results = [json.loads(text) for sid, text in tools if sid == a]
     assert len(results) == peer.joins + 1
     assert all(r["job_id"] == peer.job for r in results)
+    assert [r["origin"] for r in results] == ["new"] + ["join"] * peer.joins
+    assert all(r["state"] in ("running", "stopping") for r in results[:-1])
+    assert results[0]["summary"]["queued"] == 1
     final = results[-1]
+    assert final["summary"] == summary
+    assert all(
+        key not in str(summary)
+        for key in (*TASKS, "DATA_", "PROBE_CONTENT", "admission_id", "session_id")
+    )
     state = "cancelled" if peer.cancel else "complete"
     assert final["state"] == state and final["ok"] is (not peer.cancel and not peer.one)
     assert final["completed"] == len(TASKS)
@@ -326,6 +394,8 @@ class Endpoint:
         self.job = None
         self.last_started = asyncio.Event()
         self.start = 0
+        self.sent = 0
+        self.status = None
         self.error = None
 
     async def step(self, body):
@@ -352,19 +422,28 @@ class Endpoint:
                 return f"DATA_{i}"
         if "CI_START_B" in users:
             return "CI_DONE_B"
+        if "CI_STATUS_A" in users:
+            assert self.reconnect and self.status is None
+            if body["messages"][-1]["role"] != "tool":
+                self.sent = time.monotonic()
+                return {}  # orch_status, never another submission
+            status = tool_result(body["messages"][-1]["content"], self.sent)
+            (self.status,) = status["jobs"]
+            return "CI_STATUS_DONE"
         assert "CI_START_A" in users
         tools = [m for m in body["messages"] if m["role"] == "tool"]
         if not tools:
             assert not self.start, "duplicate submission"
-            self.start = time.monotonic()
+            self.sent = self.start = time.monotonic()
             return {"tasks": TASKS}
-        receipt = json.loads(tools[-1]["content"])
+        receipt = tool_result(tools[-1]["content"], self.sent)
         if self.job is None:
             self.job = receipt["job_id"]
         assert receipt["job_id"] == self.job
         if receipt["state"] in ("running", "stopping"):
             if not self.release.is_set() and not self.one:
                 assert receipt["active"] == CAP and receipt["total"] == len(TASKS)
+            self.sent = time.monotonic()
             self.joins += 1
             assert self.joins <= 8
             return {"job_id": self.job}
@@ -386,7 +465,10 @@ class Endpoint:
                 "name": "read_file" if "path" in result else "orch_execute",
                 "arguments": json.dumps(result),
             }
-            call = {"type": "function", "id": f"call_{self.joins}", "function": fn}
+            if not result:
+                fn["name"] = "orch_status"
+            call_id = f"call_{self.joins}" if result else "call_status"
+            call = {"type": "function", "id": call_id, "function": fn}
             if stream:
                 call["index"] = 0
             msg.update(content=None, tool_calls=[call])

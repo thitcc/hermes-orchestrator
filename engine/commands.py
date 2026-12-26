@@ -13,7 +13,7 @@ HELP = """/orch status · /orch on · /orch off
 /orch hide · /orch show — Desktop control only
 /orch models [query] [page] — provider/model or astra, opus, qwen; neon executor only.
 /orch children <number|default> · /orch jobs · /orch cancel <id>
-/orch clear <id> — allow a repeat after checking artifacts.
+/orch clear <id> — forget a receipt only after verifying effects.
 Effort: use listed levels (none = Off; default = inherited for models without a dial).
 Choose the matching chat model and effort in Hermes."""
 
@@ -190,6 +190,45 @@ def idle_chat(sid, key):
     )
 
 
+def job_line(job):
+    parts = [
+        job["job_id"],
+        job["state"],
+        f"{job.get('completed', '–')}/{job.get('total', '–')}",
+    ]
+    if s := job.get("summary"):
+        for name, count in s["counts"].items():
+            if count:
+                label = (
+                    "succeeded"
+                    if name == "completed"
+                    else "warnings"
+                    if name == "warning" and count > 1
+                    else name
+                )
+                parts.append(f"{count} {label}")
+        parts.extend(f"{s[k]} {k}" for k in ("running", "queued", "stopping") if s[k])
+        parts.extend(
+            [
+                f"{s['elapsed_ms'] / 1000:.1f}s",
+                f"peak {s['peak']}/{s['limit']}",
+                f"{s['queued_initial']} initially queued",
+            ]
+        )
+        if s["stop_requested"]:
+            parts.append("stop requested")
+    availability = {
+        "summary_only": "summary only",
+        "receipt": "receipt only",
+        "uncertain": "outcome unknown",
+    }
+    if label := availability.get(job.get("availability")):
+        parts.append(label)
+    if job.get("save_failed"):
+        parts.append("summary not saved")
+    return " · ".join(parts)
+
+
 def register(ctx, db, current, pool=None):
     def orch(raw, *, source=None, session_key=None, platform=None):
         sid = current()
@@ -211,10 +250,7 @@ def register(ctx, db, current, pool=None):
                     return "Catalog unavailable."
             if pool and parts == ["jobs"]:
                 return (
-                    "\n".join(
-                        f"{j['job_id']} · {j['state']} · {j.get('completed', '–')}/{j.get('total', '–')}"
-                        for j in pool.recent(sid)
-                    )
+                    "\n".join(job_line(j) for j in pool.recent(sid))
                     or "No recent jobs."
                 )
             if pool and len(parts) == 2 and parts[0] in ("cancel", "clear"):

@@ -33,6 +33,9 @@ test("real ChatBar", async ({ page }, info) => {
       return { ok: true };
     }
     if (name === "plugin.hermes-orchestrator.activity") return { jobs: [] };
+    // Retention has its own owner-scoped RPC, exercised in activity.spec.
+    if (name === "plugin.hermes-orchestrator.retention")
+      return { save: false, has_saved: false };
     expect(name).toBe("plugin.hermes-orchestrator.settings");
     return JSON.parse(
       execFileSync("python", [path.join(__dirname, "rpc.py")], {

@@ -102,16 +102,23 @@ def test_activity_history_and_events_keep_all_live_jobs(tmp_path):
         progress("secret", "hidden")
         return {"ok": True}
 
-    first = pool.submit(
-        "A", "live", 1, 2, lambda *args: release.wait(5) and {"ok": True}
-    )
+    entered = Event()
+
+    def sentinel(*args):
+        entered.set()
+        release.wait()  # Only the snapshot owner can release the sentinel.
+        return {"ok": True}
+
+    first = pool.submit("A", "live", 1, 2, sentinel)
     try:
+        assert entered.wait(3)
         done = []
         for n in range(10):
             jid = pool.submit("A", str(n), 1, 2, run)
             done.append(jid)
             assert pool.get("A", jid, 2)["ok"]
         roster = pool.activity("A")["jobs"]
+        assert roster[-1]["state"] == "running"
         assert [b["job_id"] for b in roster] == list(reversed(done[-8:])) + [first]
         detail = pool.detail("A", done[-1], 0)
         assert len(detail["events"]) == 64 and "secret" not in str(detail)

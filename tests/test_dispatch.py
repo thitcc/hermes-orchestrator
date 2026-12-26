@@ -13,6 +13,7 @@ def session(tmp_path, monkeypatch):
     hooks = {}
     tools = {}
     handlers = {}
+    commands = {}
     plugin.attach(
         NS(
             session_cwd=lambda: str(tmp_path),
@@ -20,12 +21,17 @@ def session(tmp_path, monkeypatch):
                 {name: fn}
             ),
             register_hook=lambda name, fn: hooks.update({name: fn}),
-            register_command=lambda *a, **k: None,
+            register_command=lambda name, fn, **kw: commands.update({name: fn}),
             register_rpc=lambda name, fn: handlers.update({name: fn}),
         )
     )
     parent = NS(
+        _current_turn_token="fixture-turn",
         activity=handlers["activity"],
+        status=lambda: json.loads(tools["orch_status"]({})),
+        jobs=lambda: commands["orch"](
+            "jobs", source=NS(chat_id="a"), session_key="test-key", platform="local"
+        ),
         _delegate_depth=0,
         provider="openai-codex",
         model="gpt-6.3-astra",
@@ -149,6 +155,9 @@ def test_worker(session, monkeypatch):
         and seen[0]["model"] == routes.MODELS["opus"][1]
     )
     monkeypatch.setattr(spawn, "is_spawn_paused", lambda: True)
+    retry = call(goal="test")
+    assert retry["origin"] == "duplicate" and retry["job_id"] == result["job_id"]
+    _parent._current_turn_token = "next"
     assert "error" in call(goal="test") and len(seen) == 1
 
 
@@ -537,3 +546,268 @@ def test_public_titles_are_optional_scoped_and_not_part_of_admission(
     assert "private" not in str(snapshot)
     assert snapshot["jobs"][0]["items"][0]["title"] == "Review routes"
     assert not parent.activity({}, session_id="b")["jobs"]
+
+
+def test_fresh_review_per_admission(session, monkeypatch):
+    from gateway import session_context
+
+    change, call, _, parent, root = session
+    change(enabled=True)
+    f = root / "version.txt"
+    reads = []
+
+    def worker(**kw):
+        assert (
+            kw["goal"] == "Read version.txt"
+            and kw["read_only"]
+            and kw["required_files"] == ["version.txt"]
+        )
+        reads.append(f.read_text())
+        return {"ok": True, "output": reads[-1]}
+
+    monkeypatch.setattr(plugin, "neon", worker)
+    args = {
+        "goal": "Read version.txt",
+        "read_only": True,
+        "required_files": [["version.txt"]],
+    }
+    event = NS(message_id="1" * 32, source=NS(chat_id="a"))
+    token = session_context._SESSION_TURN_EVENT.set(event)
+    try:
+        f.write_text("v1")
+        a = call(**args)
+        f.write_text("v2")
+        assert call(**args, titles=["Another label"])["job_id"] == a["job_id"]
+        event.message_id = "2" * 32
+        b = call(**args)
+        assert b.get("output") == "v2" and b["job_id"] != a["job_id"], b
+        assert a["origin"] == b["origin"] == "new"
+        assert call(job_id=b["job_id"])["origin"] == "join"
+        old = call(job_id=a["job_id"])
+        assert (
+            old["output"] == "v1" and old["origin"] == "reused" and old["age_ms"] >= 0
+        )
+        (latest, previous) = parent.activity({"history": True}, session_id="a")["jobs"]
+        assert previous["reused_age_ms"] >= 0 and "reused_age_ms" not in latest
+        assert all("reused_age_ms" not in j for j in parent.status()["jobs"])
+        assert "error" in call(**args, admission_id="3" * 32)
+        event.message_id = "1" * 32
+        replay = call(**args)
+        assert replay["job_id"] == a["job_id"] and replay["origin"] == "duplicate"
+        assert reads == ["v1", "v2"]
+    finally:
+        session_context._SESSION_TURN_EVENT.reset(token)
+
+
+def test_write_fence_and_explicit_history(session, monkeypatch):
+    from threading import Event
+
+    from engine import jobs
+
+    change, call, _, parent, _root = session
+    change(enabled=True)
+    release = Event()
+    writes = []
+
+    def update(**kw):
+        writes.append(1)
+        assert release.wait(12)
+        return {"ok": True, "output": "wrote once"}
+
+    monkeypatch.setattr(plugin, "neon", update)
+    monkeypatch.setattr(jobs, "window", lambda: 0.05)
+    try:
+        initial = call(goal="write")
+        jid = initial["job_id"]
+        assert call(goal="write", titles=["new"])["origin"] == "duplicate"
+        parent._current_turn_token = "next"
+        busy = call(goal="write")
+        assert (
+            busy["job_id"] == jid
+            and busy["origin"] == "pending"
+            and "admitted" not in busy
+            and "error" in busy
+            and "output" not in busy
+        )
+    finally:
+        release.set()
+    monkeypatch.setattr(jobs, "window", lambda: 3)
+    assert call(job_id=jid)["output"] == "wrote once"
+    fresh = call(goal="write")
+    assert fresh["origin"] == "new" and fresh["job_id"] != jid
+    parent._current_turn_token = "fixture-turn"
+    assert call(goal="write")["job_id"] == jid
+    parent._current_turn_token = None
+    assert "error" in call(goal="write")
+    assert len(writes) == 2
+
+
+def test_route_guidance_and_wait_budget(session, monkeypatch):
+    from engine import jobs
+
+    change, call, hooks, parent, _ = session
+    change(enabled=True, executor="astra")
+    rules = hooks["pre_llm_call"](model=parent.model)["context"]
+    assert "Omit read_only and required_files" in rules and "new request" in rules
+    assert "Never repeat a successful task" not in rules
+    rejected = call(tasks=["one"], read_only=True)
+    assert (
+        rejected.get("admitted") is False
+        and parent.activity({}, session_id="a")["jobs"] == []
+    )
+    change(executor="neon")
+    assert "read_only=true" in hooks["pre_llm_call"](model=parent.model)["context"]
+    monkeypatch.setattr(plugin, "neon", lambda **kw: {"ok": True, "output": "done"})
+    monkeypatch.setattr(jobs, "window", lambda: 4.8)
+    now = [1.0]
+    monkeypatch.setattr(plugin, "monotonic", lambda: now[0], raising=False)
+    prior = routes.catalog
+
+    def slow_catalog():
+        now[0] += 3
+        return prior()
+
+    monkeypatch.setattr(routes, "catalog", slow_catalog)
+    waits = []
+    get = jobs.Supervisor.get
+
+    def observe(pool, chat, jid, seconds, *args, **kw):
+        waits.append(seconds)
+        return get(pool, chat, jid, seconds, *args, **kw)
+
+    monkeypatch.setattr(jobs.Supervisor, "get", observe)
+    first = call(goal="one")
+    assert first.get("admitted") is True
+    assert call(job_id=first["job_id"])["output"] == "done"
+    assert len(waits) == 2 and all(0 <= s <= 1.81 for s in waits), waits
+
+
+def test_off_keeps_control_but_not_result_access(session, monkeypatch):
+    change, call, _, parent, _ = session
+    change(enabled=True)
+    monkeypatch.setattr(plugin, "neon", lambda **kw: {"ok": True, "output": "private"})
+    jid = call(goal="one")["job_id"]
+    change(enabled=False)
+    assert "error" in call(goal="new") and "error" in call(job_id=jid)
+    monkeypatch.setattr(
+        routes, "catalog", lambda: pytest.fail("control requires no catalog")
+    )
+    control = {"job_id": jid, "cancel": True}
+    parent._delegate_depth = 1
+    assert "error" in call(**control)
+    parent._delegate_depth = 0
+    parent.model = "other"
+    assert "Reconcile" in call(**control)["error"]
+    args = {"action": "cancel", "job_id": jid}
+    assert "error" in parent.activity(args, session_id="b")
+    assert "error" in parent.activity(dict(args, index=0), session_id="a")
+    receipt = {"job_id": jid, "state": "complete"}
+    assert parent.activity(args, session_id="a") == receipt
+    parent.model = "gpt-6.3-astra"
+    assert call(**control) == receipt
+
+
+def test_one_summary_across_four_surfaces(session, monkeypatch):
+    change, call, _, parent, _ = session
+    change(enabled=True)
+
+    def run(**kw):
+        if kw["goal"] == "candidate":
+            return {
+                "ok": False,
+                "code": "review_required",
+                "review": "incomplete review",
+                "error": "verify reads",
+            }
+        return {"ok": True, "output": "check this", "warning": "verify line"}
+
+    monkeypatch.setattr(plugin, "neon", run)
+    job = call(tasks=["candidate", "warning"], read_only=True)
+    summary = job["summary"]
+    assert not job["ok"] and job["completed"] == 2 and "output" not in job["results"][0]
+    assert summary["counts"]["failed"] == summary["counts"]["warning"] == 1
+    assert summary["counts"]["completed"] == 0
+    assert (
+        summary
+        == parent.status()["jobs"][0]["summary"]
+        == parent.activity({"history": True}, session_id="a")["jobs"][0]["summary"]
+    )
+    line = parent.jobs()
+    assert all(
+        part in line
+        for part in (
+            job["job_id"],
+            "2/2",
+            "1 failed",
+            "1 warning",
+            f"{summary['elapsed_ms'] / 1000:.1f}s",
+        )
+    )
+    assert "incomplete review" not in str(parent.status()) + line
+    single = call(goal="warning")
+    assert (
+        single["output"] == "check this"
+        and single["summary"]["counts"]["warning"] == 1
+        and "results" not in single
+    )
+
+
+def test_reconfigured_leader_cannot_read_another_leaders_result(session, monkeypatch):
+    change, call, _, parent, _ = session
+    change(enabled=True)
+    monkeypatch.setattr(plugin, "neon", lambda **kw: {"ok": True, "output": "private"})
+    job = call(goal="read", read_only=True)
+    change(lead="opus")
+    parent.provider, parent.model = routes.MODELS["opus"]
+    for request in ({"job_id": job["job_id"]}, {"goal": "read", "read_only": True}):
+        reply = call(**request)
+        assert "error" in reply and "private" not in str(reply)
+    assert parent.status()["jobs"][0]["summary"] == job["summary"]
+
+
+def test_disabling_during_preflight_prevents_admission(session, monkeypatch):
+    from engine import native
+
+    change, call, _, parent, _ = session
+    change(enabled=True)
+
+    def disable(*args):
+        assert not change(enabled=False)["enabled"]
+
+    monkeypatch.setattr(native, "admission", disable)
+    monkeypatch.setattr(
+        plugin, "neon", lambda **kw: {"ok": True, "output": "should not launch"}
+    )
+    response = call(goal="only when enabled")
+    assert response.get("admitted") is False and "error" in response
+    assert not parent.status()["jobs"]
+
+
+@pytest.mark.parametrize("block", ["pause", "budget"])
+def test_retry_is_not_a_new_spawn(session, monkeypatch, block):
+    from agent.subagents import spawn
+
+    change, call, _, parent, _ = session
+    change(enabled=True)
+    seen = []
+
+    def run(**kw):
+        seen.append(kw["goal"])
+        return {"ok": True, "output": "done"}
+
+    monkeypatch.setattr(plugin, "neon", run)
+    first = call(goal="once")
+    assert first["ok"]
+    if block == "pause":
+        monkeypatch.setattr(spawn, "is_spawn_paused", lambda: True)
+    else:
+        monkeypatch.setattr(
+            spawn, "_oneshot_spawn_budget", lambda *_: "budget exhausted"
+        )
+    retry = call(goal="once")
+    assert retry.get("job_id") == first["job_id"] and retry["admitted"], retry
+    assert retry["origin"] == "duplicate"
+    parent._current_turn_token = block
+    denied = call(goal="once")
+    assert denied["admitted"] is False and "job_id" not in denied and "error" in denied
+    assert seen == ["once"]

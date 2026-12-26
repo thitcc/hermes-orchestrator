@@ -26,6 +26,9 @@ async function setup(page, info) {
       return deny ? { confirm_required: true } : { ok: true };
     }
     if (name === "plugin.hermes-orchestrator.activity") return { jobs: [] };
+    // Retention has its own owner-scoped RPC, exercised in activity.spec.
+    if (name === "plugin.hermes-orchestrator.retention")
+      return { save: false, has_saved: false };
     expect(name).toBe("plugin.hermes-orchestrator.settings");
     if (p.catalog && outage) return { error: "offline" };
     return JSON.parse(
@@ -350,11 +353,15 @@ test("reopening after a catalog outage recovers even if Desktop favorites are un
   offline(true);
   await tap();
   await expect(menu.getByRole("alert")).toContainText("Catalog unavailable");
-  await expect(menu.getByRole("switch")).toBeDisabled();
+  await expect(
+    menu.getByRole("switch", { name: "Enable for this chat" }),
+  ).toBeDisabled();
   await press(button("Close"));
   offline(false);
   await tap();
-  await expect(menu.getByRole("switch")).toBeEnabled();
+  await expect(
+    menu.getByRole("switch", { name: "Enable for this chat" }),
+  ).toBeEnabled();
   await expect(menu.getByRole("alert")).toHaveCount(0);
   await flip("Enable for this chat");
   for (const value of [

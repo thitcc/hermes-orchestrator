@@ -27,6 +27,19 @@ spacing:
   medium: 10px
   large: 12px
 components:
+  exception-filter:
+    backgroundColor: "{colors.tint}"
+    textColor: "{colors.accent}"
+    typography: "{typography.label}"
+    rounded: "{rounded.field}"
+  confirmation-touch:
+    height: 44px
+    typography: "{typography.label}"
+    rounded: "{rounded.field}"
+  retention-note:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.secondary}"
+    typography: "{typography.body}"
   batch-summary:
     backgroundColor: "{colors.surface}"
     textColor: "{colors.accent}"
@@ -64,7 +77,7 @@ components:
 
 ## Overview
 
-A rodada 4 definiu o controle por conversa. A rodada 5 acrescenta o acompanhamento na barra e o seletor por papel. O modo desligado é o inicial. A tela de demonstração mostra uma dupla já ativa; não transportar o estado de demonstração para uma conversa real.
+A rodada 4 definiu o controle por conversa. A rodada 5 acrescentou o acompanhamento na barra e o seletor por papel. A rodada 6 mantém essa estrutura e acrescenta resultados, parada do lote e retenção pessoal. O modo desligado é o inicial. A tela de demonstração mostra uma dupla já ativa; não transportar o estado de demonstração para uma conversa real.
 
 ## Colors
 
@@ -108,6 +121,17 @@ No modo somente comandos, `/orch hide` oculta o botão fixo ou flutuante e fecha
 - **Tarefa:** ícone e texto indicam o estado. Uma tarefa na fila não tem sessão nem duração de execução. O detalhe expõe o objetivo, o prompt público completo sob demanda e a ação de copiar. Para um filho confirmado, abrir a visualização da sessão Hermes. Para o Neon, mostrar atividade do CLI. Solicitar confirmação antes de interromper uma tarefa; diferenciar pedido de parada, cancelamento confirmado e interrupção externa.
 - **Fim do lote:** usar `Leader working` apenas se a conversa estiver ocupada e o Hermes confirmar o mesmo identificador de turno com estado `started`. Recolher em `Previous orchestration` quando o turno termina. `Previous tasks` continua sob controle do Hermes, inclusive quando a gaveta está fechada no celular.
 - **Falha de conexão:** ocultar os detalhes e oferecer atualização sem repetir a tarefa. Não estimar porcentagens nem inferir progresso a partir da passagem do tempo.
+
+### Resultados e exceções
+
+- A fração conta tarefas encerradas, não sucessos. Exibir êxitos sem aviso, avisos, falhas, cancelamentos e interrupções com texto, além da cor. Não completar métricas ausentes com zeros. O filtro de atenção mantém os índices originais das tarefas.
+- Duração do lote inclui fila e congela no último desfecho. Ao expandir, distinguir pico observado, teto configurado e fila inicial. Não somar durações ou picos de lotes diferentes.
+- Desligar ou ocultar não cancela o trabalho admitido. Manter a supervisão enquanto houver execução ou fila. Confirmar a parada no lote certo e informar falhas no próprio contexto. `Stopping` não é `Cancelled`. Preservar o resultado que chegar antes da parada efetiva.
+- `Reused` identifica a consulta explícita de uma resposta anterior, nunca uma espera, um resumo salvo ou um novo pedido. `Summary only` mostra a data e os agregados disponíveis, sem oferecer detalhes inexistentes. `Receipt only` e `Outcome unknown` não comprovam sucesso.
+
+### Preferência pessoal
+
+`Save execution summaries` começa desligado. Identificar a abrangência no perfil e os 30 dias contados do encerramento. Desligar não apaga resumos anteriores. Confirmar a limpeza em uma ação separada e preservar recibos e histórico do Hermes. Na navegação por teclado, comunicar expansão e fechamento, devolver o foco e tornar erros de gravação perceptíveis. Usar os mesmos tokens de texto, fundo e realce do compositor.
 
 ### Catálogo
 
