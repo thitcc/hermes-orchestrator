@@ -20,6 +20,14 @@ A second constraint spans both releases: injecting a new message is privileged.[
 | Activity | Reconnecting reveals another session, attaches a transcript by title, or revives old history as live work | `activity.spec.cjs` uses the real ChatBar, synthetic jobs and cursor resets; the gateway suite exercises the agent independently | Keep the scoped adapter until public host APIs expose queued and external workers, progress and control under the same authority. |
 | Role picker | Editing a worker switches the parent, changes favorites or allows a CLI-only leader | Desktop route tests and `test_routes.py` | Adopt the full host menu when it restricts choices by role and supports read-only favorites for pointer and keyboard. |
 
+## 0.4 request and storage boundaries
+
+The local gateway binds a prompt's `MessageEvent.message_id` to its admission. A worker without that binding can use Hermes's per-turn token. Neither is a tool argument. This relies on internal host APIs; replace the adapter when a public stable request ID is available. A context-only token cannot identify the same request across independent host turns. Use `job_id` for recovery, never a reconstructed prompt. Idempotency covers matching dispatch parameters, not paraphrased goals or changes of route or workspace.
+
+The same transaction records the request fingerprint and a receipt. A new admission can replace the current task fingerprint without deleting the previous receipt or its request mapping. An older agent still sees the latest receipt on rollback. A pending legacy write must be reconciled before another identical write. Neither an expired summary nor a missing live result releases this protection.
+
+`settings.summary_version` advertises aggregate support. Old clients receive live rows only; new clients can request history. A client without counts must not infer successes from `completed`. Only the host's session-control RPC can change retention. This is a single-owner profile setting, not a multi-tenant identity layer. Keep separate owners in separate profiles.
+
 ## Choosing a runtime
 
 * **PR, main push and manual CI:** resolve the latest stable release once and send the exact commit to backend, gateway and Chromium in parallel. `resolve` records it in the run summary. A new run may resolve a newer release. A rerun of one job uses its existing matrix. The SHA pins an experiment, not our support policy.

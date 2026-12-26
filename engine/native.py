@@ -236,7 +236,10 @@ def execute(
         return {
             "ok": False,
             "code": code,
-            "error": f"Worker stopped ({code}). Check artifacts before retrying.",
+            **({"truncated": "executor"} if out.get("truncated") else {}),
+            "error": "Executor reported incomplete output. Check artifacts before retrying."
+            if out.get("truncated")
+            else f"Worker stopped ({code}). Check artifacts before retrying.",
         }
 
     if (
@@ -250,4 +253,12 @@ def execute(
         "model": model,
         "effort": effort,
         "output": str(out["summary"])[:32000],
+        **(
+            {
+                "truncated": "adapter",
+                "warning": "Output shortened by adapter. Verify the omitted portion before relying on it.",
+            }
+            if len(str(out["summary"])) > 32000
+            else {}
+        ),
     }

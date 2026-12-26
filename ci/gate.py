@@ -12,6 +12,16 @@ def backend(xml):
     names = {x.get("name") for x in cases}
     required = {
         "test_plugin_rpc",
+        "test_one_summary_across_four_surfaces",
+        "test_fresh_review_per_admission",
+        "test_write_fence_and_explicit_history",
+        "test_upgrade_rollback_and_uncertain_writer",
+        "test_concurrent_retries_have_one_owner",
+        "test_mixed_outcomes_share_one_summary",
+        "test_opt_in_keeps_only_aggregates_and_preserves_receipts",
+        "test_off_keeps_control_but_not_result_access",
+        "test_shortened_output_distinguishes_adapter_from_executor",
+        "test_supervisor_lock_consumes_wait_window",
         "test_native_worker",
         "test_batch_wait_rejoin",
         "test_route_commands",

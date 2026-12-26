@@ -335,3 +335,47 @@ def test_status_flags_stale_executor_without_suggesting_a_leader_change(
     assert "paused" in reply and "executor" in reply and "/orch models" in reply
     assert "manually" not in reply
     assert len(events) == 1 and routes.read(db, "local-a")["effort"] == "xhigh"
+
+
+def test_jobs_shows_observed_outcomes(chat, monkeypatch):
+    call, _, _ = chat
+    s = {
+        "total": 6,
+        "limit": 4,
+        "peak": 3,
+        "queued_initial": 3,
+        "queued": 0,
+        "running": 0,
+        "stopping": 1,
+        "stop_requested": True,
+        "elapsed_ms": 32001,
+        "counts": {
+            "completed": 1,
+            "warning": 1,
+            "failed": 1,
+            "cancelled": 1,
+            "interrupted": 1,
+        },
+    }
+    rows = [
+        {"job_id": "a", "state": "stopping", "completed": 5, "total": 6, "summary": s},
+        {"job_id": "b", "state": "uncertain", "availability": "uncertain"},
+        {"job_id": "c", "state": "complete", "availability": "receipt"},
+    ]
+    monkeypatch.setattr(plugin.Supervisor, "recent", lambda self, sid: rows)
+    a, b, c = call("jobs").splitlines()
+    assert a.startswith("a · stopping · 5/6")
+    for part in (
+        "1 succeeded",
+        "1 warning",
+        "1 failed",
+        "1 cancelled",
+        "1 interrupted",
+        "1 stopping",
+        "32.0s",
+        "peak 3/4",
+        "3 initially queued",
+        "stop requested",
+    ):
+        assert part in a
+    assert "outcome unknown" in b and "receipt only" in c and "0/0" not in b + c

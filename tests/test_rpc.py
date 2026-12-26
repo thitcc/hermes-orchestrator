@@ -82,9 +82,32 @@ def test_plugin_rpc(tmp_path, monkeypatch):
             return reply.get("result", reply.get("error"))
 
         try:
-            assert (await select(owner, A))["enabled"] is False
+            initial = await select(owner, A)
+            assert initial["enabled"] is False and initial.get("summary_version") == 1
+            assert await select(owner, A, "retention") == {
+                "save": False,
+                "has_saved": False,
+            }
+            assert (await select(owner, B, "retention", save=True))["save"]
+            assert (await select(owner, A, "retention"))["save"]
+            for bad in (
+                {"owner": B},
+                {"save": 1},
+                {"clear": 1},
+                {"clear": True, "save": False},
+                {"user_id": "owner"},
+            ):
+                assert "error" in await select(owner, A, "retention", **bad)
+            assert (await select(owner, A, "retention", clear=True))["save"]
+            assert not (await select(owner, B, "retention", save=False))["save"]
+            assert (await select(owner, A)) == initial
+            assert await select(owner, A, "activity", history=True) == {"jobs": []}
+            assert "error" in await select(owner, A, "activity", history=1)
             assert await select(owner, A, "activity") == {"jobs": []}
             for who, sid in ((reader, A), (submitter, A), (owner, C)):
+                for params in ({}, {"save": True}, {"clear": True}):
+                    denied = await select(who, sid, "retention", **params)
+                    assert denied["data"]["reason"] == "permission_denied"
                 denied = await select(
                     who, sid, "activity", action="stop", job_id="x", index=0
                 )
@@ -172,6 +195,7 @@ def test_plugin_rpc(tmp_path, monkeypatch):
                                 model="gpt-6.3-astra",
                                 reasoning_config={"effort": "high"},
                                 _delegate_depth=0,
+                                _current_turn_token="fixture-turn",
                             )
                             result = json.loads(
                                 registry.dispatch(

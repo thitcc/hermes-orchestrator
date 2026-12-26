@@ -3,13 +3,16 @@
 import re
 import sqlite3
 import time
-from collections import deque
+from collections import Counter, deque
 from contextlib import closing, suppress
 from contextvars import copy_context
 from dataclasses import dataclass, field
+from hashlib import sha256
 from pathlib import Path
 from threading import Event, RLock, Thread
 from uuid import uuid4
+
+from . import summary as archive
 
 
 def overlaps(left, right):
@@ -99,6 +102,7 @@ class Item:
     finished: float | None = None
     state: str = "queued"
     stage: str = "Waiting for a slot"
+    stop_requested: bool = False
 
     stop: Event = field(default_factory=Event)
     identity: dict = field(default_factory=dict)
@@ -138,6 +142,7 @@ class Item:
     def snapshot(self, index, now, title):
         return dict(
             index=index,
+            stop_requested=self.stop_requested,
             state=self.state,
             title=title or f"Task {index + 1}",
             stage=self.stage,
@@ -158,7 +163,9 @@ class Batch:
     goals: tuple = ()
     titles: tuple = ()
     prefix: str = ""
-    started: float = field(default_factory=time.monotonic)
+    scope: str = ""
+    principal: tuple = ()
+    started: float = field(default_factory=lambda: time.monotonic())
     items: list = field(init=False)
     context: object = field(default_factory=copy_context)
     stop: Event = field(default_factory=Event)
@@ -166,19 +173,55 @@ class Batch:
     progress: dict = field(default_factory=dict)
     cursor: int = 0
     active: int = 0
+    epoch: int | None = None
+    save_failed: bool = False
+    peak: int = 0
+    queued_initial: int = 0
     finished: float = 0
+    ended_at: float | None = None
 
     def __post_init__(self):
         self.items = [Item(self.started) for _ in self.results]
 
+    def summary(self, now):
+        states = Counter(item.state for item in self.items)
+        return {
+            "counts": {key: states[key] for key in archive.OUTCOMES},
+            "running": states["running"],
+            "queued": states["queued"],
+            "stopping": states["stopping"],
+            "peak": self.peak,
+            "limit": self.limit,
+            "queued_initial": self.queued_initial,
+            "elapsed_ms": _ms(
+                (self.finished if self.done.is_set() else now) - self.started
+            ),
+            "total": len(self.items),
+            "stop_requested": any(item.stop_requested for item in self.items),
+            "route": archive.public_route(self.route),
+        }
+
+    def metadata(self, jid, now):
+        summary = self.summary(now)
+        row = {
+            "job_id": jid,
+            "state": self.state(),
+            "summary": summary,
+            "total": summary["total"],
+            "completed": sum(summary["counts"].values()),
+        }
+        if self.save_failed:
+            row["save_failed"] = True
+        if self.ended_at is not None:
+            row["ended_at"] = self.ended_at
+        return row
+
     def snapshot(self, jid, now):
+        row = self.metadata(jid, now)
         return dict(
-            job_id=jid,
-            state=self.state(),
-            total=len(self.items),
-            completed=sum(i.finished is not None for i in self.items),
+            row,
             limit=self.limit,
-            elapsed_ms=_ms((self.finished or now) - self.started),
+            elapsed_ms=row["summary"]["elapsed_ms"],
             activity_ms=_ms(now - max(i.updated for i in self.items)),
             items=[
                 item.snapshot(i, now, self.titles[i] if self.titles else "")
@@ -189,6 +232,8 @@ class Batch:
 
     def stop_item(self, index):
         item = self.items[index]
+        if item.state in ("queued", "running"):
+            item.stop_requested = True
         if item.state == "queued":
             self.results[index] = {"ok": False, "code": "cancelled"}
             item.finish(self.results[index])
@@ -209,11 +254,29 @@ class Supervisor:
         self.path = path
         self.lock = RLock()
         self.jobs = {}
+        self.lookups = {}  # Last explicit historical read per chat, never archived.
         self.closed = False
         with closing(sqlite3.connect(path)) as con, con:
             con.execute(
                 "CREATE TABLE IF NOT EXISTS receipts (chat TEXT, token TEXT, id TEXT PRIMARY KEY, state TEXT, UNIQUE(chat,token))"
             )
+
+            con.execute(
+                "CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, request_key TEXT UNIQUE)"
+            )
+        with (
+            suppress(sqlite3.Error),
+            closing(sqlite3.connect(path, timeout=0)) as con,
+            con,
+        ):
+            if archive.exists(con, "summaries"):
+                archive.prune(con)
+
+    def retention(self, save=None):
+        return archive.retention(self.path, save)
+
+    def purge(self):
+        return archive.retention(self.path, purge=True)
 
     def submit(
         self,
@@ -228,16 +291,36 @@ class Supervisor:
         goals=(),
         titles=(),
         prefix="",
+        scope=None,
+        allow_new=True,
+        principal=(),
     ):
         with self.lock, closing(sqlite3.connect(self.path)) as con, con:
             if self.closed or not 1 <= count <= 32 or limit < 1:
                 raise ValueError("invalid admission")
             con.execute("BEGIN IMMEDIATE")
             row = con.execute(
-                "SELECT id FROM receipts WHERE chat=? AND token=?", (chat, token)
+                "SELECT id,state FROM receipts WHERE chat=? AND token=?", (chat, token)
             ).fetchone()
-            if row:
-                return row[0]
+            if scope is None:
+                if row:
+                    return row[0]
+            else:
+                # The scoped key protects retries even after later requests.
+                # Never persist raw turn IDs, goals, paths or settings here.
+                key = sha256(repr((chat, scope, token)).encode()).hexdigest()
+                prior = con.execute(
+                    "SELECT id FROM requests JOIN receipts USING(id) WHERE request_key=? AND chat=?",
+                    (key, chat),
+                ).fetchone()
+                if prior:
+                    return prior[0], "duplicate"
+                if row and writer and row[1] == "started":
+                    return row[0], "pending"
+            # A paused or exhausted host may still rejoin a receipt, but may
+            # never create one. Decide under the same lock as a competing retry.
+            if not allow_new:
+                return None, "refused"
             self._expire()
             pending = sum(
                 len(b.results)
@@ -247,29 +330,53 @@ class Supervisor:
             if pending + count > 64:
                 raise ValueError("queue full")
             jid = uuid4().hex[:20]
+            if scope is not None:
+                # Keep the newest receipt visible to 0.3 on rollback. Rotate
+                # its predecessor atomically, retaining its ID and state.
+                if row:
+                    con.execute(
+                        "UPDATE receipts SET token=? WHERE id=?",
+                        ("prior:" + row[0], row[0]),
+                    )
+                con.execute("INSERT INTO requests VALUES(?,?)", (jid, key))
+            try:
+                epoch = archive.epoch(con)
+                save_failed = False
+            except sqlite3.Error:
+                epoch = None
+                save_failed = True
             con.execute(
                 "INSERT INTO receipts VALUES(?,?,?,?)", (chat, token, jid, "started")
             )
             con.commit()  # A crash after this point must never cause a replay.
+            self.lookups.pop(chat, None)
             self.jobs[jid] = Batch(
                 chat,
                 limit,
                 run,
                 [None] * count,
                 writer,
-                route=route or {},
+                epoch=epoch,
+                save_failed=save_failed,
+                route=dict(route or {}),
                 goals=goals,
                 titles=titles,
                 prefix=prefix,
+                scope=scope,
+                principal=principal,
             )
             self._schedule()
-            return jid
+            batch = self.jobs[jid]
+            batch.queued_initial = sum(item.state == "queued" for item in batch.items)
+            return (jid, "new") if scope is not None else jid
 
     def _expire(self):
         completed = [(b.finished, j) for j, b in self.jobs.items() if b.done.is_set()]
         for n, (t, j) in enumerate(sorted(completed, reverse=True)):
             if n >= 64 or time.monotonic() - t > 3600:
-                self.jobs.pop(j)
+                expired = self.jobs.pop(j)
+                if self.lookups.get(expired.chat) == j:
+                    self.lookups.pop(expired.chat)
 
     def _schedule(self):
         # Called under lock. Reserve a slot before starting a thread; never build queued children.
@@ -296,6 +403,7 @@ class Supervisor:
                         args=(self._work, jid, b, i),
                         daemon=True,
                     ).start()
+                    b.peak = max(b.peak, b.active)
                 except Exception:  # noqa: BLE001 - never forward provider exceptions
                     b.active -= 1
                     b.results[i] = {"ok": False, "error": "Could not start worker."}
@@ -350,39 +458,62 @@ class Supervisor:
             return
         b.run = b.context = None
         b.finished = time.monotonic()
+        b.ended_at = time.time()
         b.done.set()
-        with suppress(sqlite3.Error), closing(sqlite3.connect(self.path)) as con, con:
-            con.execute("UPDATE receipts SET state=? WHERE id=?", (b.state(), jid))
+        sql = "UPDATE receipts SET state=? WHERE chat=? AND id=?"
+        args = (b.state(), b.chat, jid)
+        try:
+            # Exactly one commit on the normal path. Optional data must not
+            # introduce a second lock acquisition or an independent fsync.
+            with closing(sqlite3.connect(self.path)) as con, con:
+                if con.execute(sql, args).rowcount:
+                    archive.store(con, jid, b)
+        except (sqlite3.Error, OverflowError, ValueError, TypeError):
+            if b.epoch is not None:
+                # SQLITE_FULL and RAISE(ROLLBACK) can undo the entire transaction,
+                # even with a savepoint. Retry only the idempotent receipt update.
+                b.save_failed = True
+                with (
+                    suppress(sqlite3.Error),
+                    closing(sqlite3.connect(self.path, timeout=0)) as con,
+                    con,
+                ):
+                    con.execute(sql, args)
 
-    def get(self, chat, jid, seconds, interrupted=None):
+    def get(self, chat, jid, seconds, interrupted=None, *, scope=None, authorized=None):
+        until = time.monotonic() + seconds
         with self.lock:
             self._expire()
             b = self.jobs.get(jid)
-            if b is None or b.chat != chat:
-                with closing(sqlite3.connect(self.path)) as con:
-                    row = con.execute(
-                        "SELECT state FROM receipts WHERE chat=? AND id=?", (chat, jid)
-                    ).fetchone()
-                if not row:
-                    return {"error": "Unknown job."}
+            if (
+                b
+                and b.chat == chat
+                and authorized
+                and (not b.principal or not authorized(*b.principal))
+            ):
                 return {
+                    "error": "Reconcile the original leader before retrieving results.",
                     "job_id": jid,
-                    "ok": False,
-                    "state": "uncertain" if row[0] == "started" else row[0],
-                    "error": "No live result. Verify artifacts before clearing the receipt. Do not retry.",
                 }
-        until = time.monotonic() + seconds
+            historical = bool(b and scope and scope != b.scope and b.done.is_set())
+        if b is None or b.chat != chat:
+            try:
+                rows = archive.history(self.path, chat, jid=jid) if jid else []
+            except sqlite3.Error:
+                return {"error": "Receipt unavailable. Check artifacts. Do not retry."}
+            if not rows:
+                return {"error": "Unknown job."}
+            return dict(
+                rows[0],
+                ok=False,
+                error="No live result. Verify artifacts before clearing the receipt. Do not retry.",
+            )
         while not b.done.is_set() and (left := until - time.monotonic()) > 0:
             if interrupted and interrupted():
                 return self.cancel(chat, jid)
             b.done.wait(min(left, 0.25))
         with self.lock:
-            info = {
-                "job_id": jid,
-                "state": b.state(),
-                "total": len(b.results),
-                "completed": sum(v is not None for v in b.results),
-            }
+            info = b.metadata(jid, time.monotonic())
             if not b.done.is_set():
                 return dict(
                     info,
@@ -390,11 +521,25 @@ class Supervisor:
                     progress=dict(b.progress),
                     next="Call orch_execute with only this job_id. Do not resubmit or finish the turn.",
                 )
+            if historical:
+                info.update(origin="reused", age_ms=_ms(time.monotonic() - b.finished))
+                if self.jobs.get(jid) is b:
+                    self.lookups[chat] = jid
             return dict(
                 info,
                 results=b.results,
                 ok=not b.stop.is_set() and all(x.get("ok") for x in b.results),
             )
+
+    def leader_cancel(self, chat, jid, authorized):
+        with self.lock:
+            self._expire()
+            b = self.jobs.get(jid)
+            if not b or b.chat != chat:
+                return {"error": "Unknown job."}
+            if not b.principal or not authorized(*b.principal):
+                return {"error": "Reconcile the original leader or use /orch cancel."}
+            return self.cancel(chat, jid)
 
     def cancel(self, chat, jid):
         with self.lock:
@@ -444,7 +589,7 @@ class Supervisor:
             **identity,
         )
 
-    def activity(self, chat):
+    def activity(self, chat, history=False):
         with self.lock:
             self._expire()
             now = time.monotonic()
@@ -457,23 +602,56 @@ class Supervisor:
                     if not remaining:
                         continue
                     remaining -= 1
-                rows.append(b.snapshot(jid, now))
-            return {"jobs": rows}
+                row = b.snapshot(jid, now)
+                if history and self.lookups.get(chat) == jid:
+                    row["reused_age_ms"] = _ms(now - b.finished)
+                rows.append(row)
+        if remaining and history:
+            seen = {row["job_id"] for row in rows}
+            with suppress(sqlite3.Error):
+                previous = archive.history(self.path, chat, limit=len(rows) + remaining)
+                # Keep SQLite outside the scheduler lock. Do not turn a job
+                # admitted since the snapshot into an orphaned receipt.
+                with self.lock:
+                    seen.update(self.jobs)
+                for old in previous:
+                    if old["job_id"] in seen:
+                        continue
+                    if "summary" in old:
+                        data = old["summary"]
+                        old.update(
+                            data["route"],
+                            elapsed_ms=data["elapsed_ms"],
+                            limit=data["limit"],
+                        )
+                    rows.append(old)
+                    remaining -= 1
+                    if not remaining:
+                        break
+        return {"jobs": rows}
 
     def recent(self, chat):
-        with closing(sqlite3.connect(self.path)) as con:
-            ids = con.execute(
-                "SELECT id FROM receipts WHERE chat=? ORDER BY rowid DESC LIMIT 8",
-                (chat,),
-            ).fetchall()
-        return [
-            {
-                k: v
-                for k, v in self.get(chat, j, 0).items()
-                if k in ("job_id", "state", "total", "completed", "active", "progress")
-            }
-            for (j,) in ids
-        ]
+        try:
+            rows = archive.history(self.path, chat)
+        except sqlite3.Error:
+            rows = None
+        with self.lock:
+            self._expire()
+            now = time.monotonic()
+            if rows is None:
+                rows = [
+                    {"job_id": jid}
+                    for jid, b in reversed(self.jobs.items())
+                    if b.chat == chat
+                ][:8]
+            for index, old in enumerate(rows):
+                jid = old["job_id"]
+                b = self.jobs.get(jid)
+                if b and b.chat == chat:
+                    rows[index] = b.metadata(jid, now)
+                    if not b.done.is_set():
+                        rows[index].update(active=b.active, progress=dict(b.progress))
+        return rows
 
     def clear(self, chat, jid):
         with self.lock, closing(sqlite3.connect(self.path)) as con, con:
@@ -484,6 +662,15 @@ class Supervisor:
                 "DELETE FROM receipts WHERE chat=? AND id=?", (chat, jid)
             ).rowcount
             if removed:
+                con.execute("DELETE FROM requests WHERE id=?", (jid,))
+                # Old or incompatible optional storage may not have a job key.
+                if any(
+                    col[1] == "jid"
+                    for col in con.execute("PRAGMA table_info(summaries)")
+                ):
+                    con.execute("DELETE FROM summaries WHERE jid=?", (jid,))
+                if self.lookups.get(chat) == jid:
+                    self.lookups.pop(chat)
                 self.jobs.pop(jid, None)
             return bool(removed)
 

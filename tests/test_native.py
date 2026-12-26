@@ -236,3 +236,32 @@ def test_off_requires_explicit_disable_not_a_missing_or_stale_effort():
     assert native.matches(agent, pin, "xhigh", route)
     agent.requested_provider = "custom:other"
     assert not native.matches(agent, pin, "xhigh", route)
+
+
+def test_shortened_output_distinguishes_adapter_from_executor(run_with_cancel):
+    def invoke(size, cut=False):
+        return run_with_cancel(
+            Event(),
+            lambda *a, **kw: {
+                "status": "completed",
+                "summary": "a" * size,
+                "truncated": cut,
+            },
+            lambda *a: None,
+        )
+
+    exact = invoke(32000)
+    assert exact["ok"] and "truncated" not in exact and not exact.get("warning")
+    shortened = invoke(32001)
+    assert (
+        shortened["ok"]
+        and shortened.get("truncated") == "adapter"
+        and shortened.get("warning")
+    )
+    assert len(shortened["output"]) == 32000
+    rejected = invoke(100, True)
+    assert (
+        not rejected["ok"]
+        and rejected["truncated"] == "executor"
+        and "output" not in rejected
+    )
