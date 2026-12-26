@@ -142,3 +142,7 @@ Existing chat settings stay in place. Old unqualified Qwen routes stay disabled 
 - The tested setup uses in-process plugins and native delegation. The native adapter uses internal Hermes APIs for per-worker effort. The UI uses composer layout selectors. Both can change between Hermes releases; re-test after upgrades. Do not weaken your isolation settings to bypass an error.
 
 [Compatibility](docs/compatibility.md) · [Testing](docs/testing.md) · [Design notes](DESIGN.md) · [Hermes documentation](https://hermes-agent.nousresearch.com/docs)
+
+## License
+
+Hermes Orchestrator is free to use under the [MIT License](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for the test fixture adapted from Hermes Agent.
