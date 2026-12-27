@@ -300,7 +300,9 @@ def attach(ctx):
                 return {
                     "error": "No host turn identity. No task sent. Check the session."
                 }
-            refusal = native.admission(parent, len(goals))
+            limit, refusal = native.admission(
+                parent, len(goals), r["effective_children"]
+            )
 
             def work(i, cancel, progress):
                 if stopped():
@@ -368,7 +370,7 @@ def attach(ctx):
                         sid,
                         token,
                         len(goals),
-                        r["effective_children"],
+                        limit,
                         work,
                         scope=scope,
                         allow_new=not refusal,

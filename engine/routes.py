@@ -56,9 +56,33 @@ def providers():
 
 
 def ceiling():
-    from agent.subagents.config import _get_max_concurrent_children
+    """Zero blocks new admissions, not access to existing jobs."""
+    from agent.subagents import config
 
-    return _get_max_concurrent_children()
+    if hasattr(config, "limits_unavailable"):
+        cfg = config._load_config()
+        if config.limits_unavailable(cfg):
+            return 0
+        return config._get_max_concurrent_children(cfg)
+
+    # Hermes 1.1.0 loses the read failure in _load_config() and its getter
+    # cannot take a snapshot. Apply its floor and default to the same read.
+    from hermes_cli.config import FailedConfigRead, load_config_readonly
+
+    try:
+        full = load_config_readonly()
+    except Exception:  # noqa: BLE001 - a loader failure is not an absent setting
+        return 0
+    if isinstance(full, FailedConfigRead) and full.fallback == "defaults":
+        return 0
+    section = full.get("delegation")
+    value = (
+        section.get("max_concurrent_children") if isinstance(section, dict) else None
+    )
+    try:
+        return max(1, int(value))
+    except (TypeError, ValueError):
+        return config._DEFAULT_MAX_CONCURRENT_CHILDREN
 
 
 _CATALOG_ERRORS = (

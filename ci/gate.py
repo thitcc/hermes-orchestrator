@@ -14,6 +14,8 @@ def backend(xml):
         "test_plugin_rpc",
         "test_one_summary_across_four_surfaces",
         "test_fresh_review_per_admission",
+        "test_unreadable_limits_refuse_new_work",
+        "test_limit_outage_keeps_admitted_queue",
         "test_write_fence_and_explicit_history",
         "test_upgrade_rollback_and_uncertain_writer",
         "test_concurrent_retries_have_one_owner",

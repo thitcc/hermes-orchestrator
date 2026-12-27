@@ -296,7 +296,7 @@ class Supervisor:
         principal=(),
     ):
         with self.lock, closing(sqlite3.connect(self.path)) as con, con:
-            if self.closed or not 1 <= count <= 32 or limit < 1:
+            if self.closed or not 1 <= count <= 32:
                 raise ValueError("invalid admission")
             con.execute("BEGIN IMMEDIATE")
             row = con.execute(
@@ -317,10 +317,12 @@ class Supervisor:
                     return prior[0], "duplicate"
                 if row and writer and row[1] == "started":
                     return row[0], "pending"
-            # A paused or exhausted host may still rejoin a receipt, but may
-            # never create one. Decide under the same lock as a competing retry.
+            # Only new work needs a positive limit and permission to spawn.
+            # Resolve existing receipts first, even during a policy outage.
             if not allow_new:
                 return None, "refused"
+            if limit < 1:
+                raise ValueError("invalid admission")
             self._expire()
             pending = sum(
                 len(b.results)

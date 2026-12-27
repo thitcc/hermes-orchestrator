@@ -83,11 +83,12 @@ def describe(sid, value, options=None):
     pair = " → ".join(
         f"{label(value[m])} {effort_label(value[e])}" for m, e in routes.ROLES
     )
-    limit = (
-        f"Hermes default ({value['hermes_children']})"
-        if value["children"] is None
-        else str(value["effective_children"])
-    )
+    if not value["hermes_children"]:
+        limit = "unavailable (check Hermes configuration)"
+    elif value["children"] is None:
+        limit = f"Hermes default ({value['hermes_children']})"
+    else:
+        limit = str(value["effective_children"])
     if value["children"] and value["effective_children"] != value["children"]:
         limit += f" (requested {value['children']})"
     note = _route_note(sid, value, options) if value["enabled"] else ""
