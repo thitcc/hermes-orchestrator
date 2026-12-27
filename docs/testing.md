@@ -50,6 +50,11 @@ Para reproduzir uma execução, use o commit informado no resumo do job `resolve
 3. Em um projeto descartável, teste Neon em revisão e em edição. Confira os arquivos antes e depois e valide uma execução acima do prazo da ferramenta. Distinguir uma CLI de teste de uma tarefa com inferência real. Exercite também a falta de permissão, saída inválida e inatividade.
 4. Abra preferências de 0.1.4 com a nova versão, confirme visibilidade e limite herdado, depois reverta e retorne. Uma rota sem representação antiga não pode ativar outro provedor. Um recibo incerto não deve relançar o trabalho.
 
+## Regressões da 0.4.1
+
+- Em `test_dispatch.py`, compare configuração ausente, leitura sem recuperação e última cópia válida. Com limite dois e três tarefas, a falha sem recuperação não cria recibo nem inicia executores. Após a recuperação, o mesmo pedido deve ser novo e começar com uma tarefa na fila.
+- Durante a preparação, reduza o limite ou torne-o indisponível. O lote deve respeitar o menor teto observado ou ser recusado. Se a falha vier depois da admissão, confirme o mesmo ID na repetição, acompanhamento, cancelamento autorizado e continuidade da fila original. Zero nos limites de `orch_status` indica indisponibilidade para novas execuções, não uma alteração na preferência salva.
+
 ## Regressões da 0.4.0
 
 - Em `test_fresh_review_per_admission`, mudar o arquivo de `v1` para `v2` e manter o objetivo. Outra admissão recebe `v2`; consultar o primeiro ID recupera `v1`. Uma tentativa duplicada com outro título não dispara o executor.

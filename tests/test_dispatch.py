@@ -765,14 +765,134 @@ def test_reconfigured_leader_cannot_read_another_leaders_result(session, monkeyp
     assert parent.status()["jobs"][0]["summary"] == job["summary"]
 
 
+def test_unreadable_limits_refuse_new_work(session, monkeypatch):
+    from hermes_cli import config
+
+    change, call, _, parent, _ = session
+    policy = {"delegation": {"max_concurrent_children": 2}}
+    monkeypatch.setattr(config, "load_config_readonly", lambda: policy)
+    assert change(enabled=True)["effective_children"] == 2
+    seen = []
+
+    def run(**kw):
+        seen.append(kw["goal"])
+        return {"ok": True, "output": kw["goal"]}
+
+    monkeypatch.setattr(plugin, "neon", run)
+    args = {"tasks": ["one", "two", "three"], "read_only": True}
+    policy = config.FailedConfigRead(error=OSError("private path"), fallback="defaults")
+    denied = call(**args)
+    assert not seen and not parent.status()["jobs"]
+    assert denied["admitted"] is False and "job_id" not in denied
+    assert "limits unavailable" in denied["error"] and "private path" not in str(denied)
+
+    # A recovered copy is authoritative. The refusal must not own a receipt.
+    policy = config.FailedConfigRead(
+        {"delegation": {"max_concurrent_children": 2}}, error=OSError("recovered")
+    )
+    result = call(**args)
+    assert result["origin"] == "new" and result["ok"]
+    assert result["summary"]["limit"] == 2 and result["summary"]["queued_initial"] == 1
+    assert sorted(seen) == sorted(args["tasks"])
+
+
+@pytest.mark.parametrize("new_limit", [None, 1, 5])
+def test_limits_can_change_during_preflight(session, monkeypatch, new_limit):
+    from agent.subagents import spawn
+    from hermes_cli import config
+
+    from engine import native
+
+    change, call, _, parent, _ = session
+    policy = {"delegation": {"max_concurrent_children": 4}}
+    monkeypatch.setattr(config, "load_config_readonly", lambda: policy)
+    change(enabled=True, executor="astra", children=2)
+
+    def refresh():
+        nonlocal policy
+        policy = (
+            config.FailedConfigRead(error=OSError(), fallback="defaults")
+            if new_limit is None
+            else {"delegation": {"max_concurrent_children": new_limit}}
+        )
+        return False
+
+    seen = []
+
+    def run(parent, goal, *args, **kw):
+        seen.append(goal)
+        return {"ok": True, "output": goal}
+
+    monkeypatch.setattr(spawn, "is_spawn_paused", refresh)
+    monkeypatch.setattr(native, "execute", run)
+    result = call(tasks=["a", "b", "c"])
+    if new_limit is None:
+        assert result["admitted"] is False and not seen and not parent.status()["jobs"]
+    else:
+        assert result["ok"] and result["summary"]["limit"] == min(2, new_limit)
+        assert sorted(seen) == ["a", "b", "c"]
+
+
+def test_limit_outage_keeps_admitted_queue(session, monkeypatch):
+    from threading import Event
+
+    from agent.subagents import config as delegation
+    from hermes_cli import config
+
+    from engine import jobs
+
+    change, call, _, parent, _ = session
+    policy = {}
+    monkeypatch.setattr(config, "load_config_readonly", lambda: policy)
+    default = delegation._get_max_concurrent_children()
+    assert change(enabled=True, children=1)["hermes_children"] == default > 0
+    started, release = Event(), Event()
+    seen = []
+
+    def run(**kw):
+        seen.append(kw["goal"])
+        started.set()
+        assert release.wait(10)
+        return {"ok": True, "output": kw["goal"]}
+
+    monkeypatch.setattr(plugin, "neon", run)
+    monkeypatch.setattr(jobs, "window", lambda: 0)
+    args = {"tasks": ["first", "second", "third"], "read_only": True}
+    jid = call(**args)["job_id"]
+    try:
+        assert started.wait(3)
+        policy = config.FailedConfigRead(error=OSError(), fallback="defaults")
+        status = parent.status()
+        assert status["effective_children"] == 0 and status["children"] == 1
+        assert status["jobs"][0]["summary"]["limit"] == 1
+        retry = call(**args)
+        assert retry["origin"] == "duplicate" and retry["job_id"] == jid
+        assert call(job_id=jid)["summary"]["queued"] == 2
+        stop = {"action": "stop", "job_id": jid, "index": 1}
+        assert "error" in parent.activity(stop, session_id="b")
+        assert parent.activity(stop, session_id="a")["state"] == "cancelled"
+        parent._current_turn_token = "other"
+        assert call(**args)["admitted"] is False
+    finally:
+        release.set()
+    monkeypatch.setattr(jobs, "window", lambda: 3)
+    result = call(job_id=jid)
+    assert result["completed"] == 3 and result["summary"]["counts"]["cancelled"] == 1
+    assert seen == ["first", "third"]
+
+
 def test_disabling_during_preflight_prevents_admission(session, monkeypatch):
     from engine import native
 
     change, call, _, parent, _ = session
     change(enabled=True)
 
+    admission = native.admission
+
     def disable(*args):
+        result = admission(*args)
         assert not change(enabled=False)["enabled"]
+        return result
 
     monkeypatch.setattr(native, "admission", disable)
     monkeypatch.setattr(

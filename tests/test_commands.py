@@ -264,6 +264,8 @@ def test_children_and_catalog(chat, idle, monkeypatch):
     assert "Hermes default (4)" in call("status")
     assert "children: 2" in call("children 2")
     assert "Hermes default (4)" in call("children default")
+    monkeypatch.setattr(routes, "ceiling", lambda: 0)
+    assert "children: unavailable" in call("status")
     assert "custom:studio/Qwen4-Demo" in call("models qwen")
     assert "custom:studio/Qwen4-Demo" in call("custom:studio/Qwen4-Demo low neon high")
     assert routes.read(db, "local-a")["lead"] == "custom:studio/Qwen4-Demo"

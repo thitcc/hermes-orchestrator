@@ -2,7 +2,7 @@
 
 Choose who plans the work and who executes it in each Hermes chat. The orchestrator stays in Hermes, delegates a complete task, then checks the result. For example, use a local Qwen 4 model to lead and Gemini 4 Neon to implement a change.
 
-**Experimental · 0.4.0** — Independent plugin for Hermes Agent and Desktop 1.1.0 with a Linux backend. Not an official catalog entry.
+**Experimental · 0.4.1** — Independent plugin for Hermes Agent 1.1.0 and 1.1.1 on Linux, with optional Hermes Desktop 1.1.0 controls. Not an official catalog entry.
 
 ## Install from Git
 
@@ -59,7 +59,7 @@ Use the exact `provider/model` from the list, preserving case, or a shortcut bel
 
 Commands require a connected client that forwards plugin slash commands to the gateway. Start with `/orch status` and expect `Orchestrator OFF` in a fresh chat. If the app treats this as a prompt or reports an unknown command, stop: that is not a plugin response. On Hermes Mobile, use commands and select the lead manually. The Desktop extension does not add a Mobile icon.
 
-Update both the agent and Desktop UI for 0.4.0. On Hermes Desktop 1.1.0, separate installations can show two cards: `User` is the agent and `Disk` is the local Desktop UI. Keep both for graphical controls. The host groups a unified install by package metadata, not by display name. If another device changed the settings while disconnected, refocus or reopen the chat. Don't disable the whole plugin to hide its icon.
+Upgrading from 0.4.0? Update the agent plugin. The Desktop UI is unchanged. On Hermes Desktop 1.1.0, separate installations can show two cards: `User` is the agent and `Disk` is the local Desktop UI. Keep both for graphical controls. The host groups a unified install by package metadata, not by display name. If another device changed the settings while disconnected, refocus or reopen the chat. Don't disable the whole plugin to hide its icon.
 
 ![Desktop composer with only native controls after hiding the Orchestrator](docs/command-only.png)
 
@@ -124,6 +124,7 @@ Try: “Delegate a review of `engine/plugin.py` to the executor. Do not edit fil
 
 Ask the leader to split independent work into a single batch, for example: “Review the routes, scheduler and command handler in parallel. Give each worker one file. Do not edit anything. Verify and consolidate the findings.” The leader decides what to split and checks the outputs. A batch uses one selected executor route, not a mix of providers. The limit is a ceiling, not a quota; providers may queue requests.
 
+- If Hermes cannot read the delegation limits or recover a known-good configuration, the plugin refuses new work. `/orch status` reports `unavailable`. Check the backend configuration before submitting again. A missing setting still uses the Hermes default. Already admitted batches keep their limit and queue; you can still follow or cancel them. The concurrency limit does not cap total tasks or spending.
 - `orch_execute` accepts one `goal` or `tasks` (1–32 distinct strings, up to 16,000 characters each). Native batches use file readers, not the full tools of a single native goal. For parallel Neon reviews use `read_only: true`. Writes to the same or nested workspace are serialized by this supervisor. This is not a filesystem lock or isolation from other apps.
 - A short job returns directly. Otherwise the leader waits on the same `job_id` in bounded calls within the original turn. No gateway injection, global permission change or user-selected timeout is required. Other chats stay usable. Each wait may need another model call. Model behavior, turn limits, provider limits and inactivity can still interrupt the flow.
 - If the leader stops early, check `/orch jobs` and ask it to retrieve the existing ID, not start over. `stopping` is not `cancelled`. Results are held in memory for up to one hour and at most the latest 64 completed batches per supervisor. Admission receipts persist in `orchestrator/receipts.sqlite3` (chat, fingerprint, ID and state, not raw goals or outputs). Hermes and provider histories are separate.

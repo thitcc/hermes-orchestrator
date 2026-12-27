@@ -58,6 +58,18 @@ def test_route(tmp_path):
     assert snap["executor"] == "astra" and r.read(db, a)["executor"] == "opus"
 
 
+def test_limit_loader_error_is_not_an_empty_config(monkeypatch):
+    from hermes_cli import config
+
+    from engine import routes
+
+    def unreadable():
+        raise OSError("fixture")
+
+    monkeypatch.setattr(config, "load_config_readonly", unreadable)
+    assert routes.ceiling() == 0
+
+
 def test_inventory_and_limits_do_not_block_other_writers(tmp_path, monkeypatch):
     from engine import routes as r
 

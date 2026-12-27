@@ -1,4 +1,4 @@
-"""Hermes 1.0.8 / 1.1.0 compatibility seam. No monkeypatching or global routing changes.
+"""Hermes compatibility seam. No monkeypatching or global routing changes.
 The public lifecycle request has no reasoning field. Build exactly one pinned
 TaskRoute with the same factory and child runner used by the native delegate.
 """
@@ -7,7 +7,7 @@ from contextvars import ContextVar
 from dataclasses import replace
 from threading import Event, Lock, Thread
 
-from .routes import resolve
+from .routes import ceiling, resolve
 
 _BUILD = Lock()  # Core child construction is not thread safe.
 
@@ -57,7 +57,8 @@ def matches(agent, choice, effort, route=None):
     )
 
 
-def admission(parent, count=1):
+def admission(parent, count, limit):
+    """Return the checked concurrency limit and any refusal for new work."""
     from agent.subagents import spawn as api
     from tools.context import host_feature_refusal, is_interrupted
 
@@ -66,14 +67,18 @@ def admission(parent, count=1):
         or is_interrupted()
         or api.is_spawn_paused()
     ):
-        return "Delegation paused or unavailable."
-    if (
-        api._get_max_concurrent_children() < 1
-        or api._get_max_spawn_depth() < 1
-        or getattr(parent, "_delegate_depth", 0)
-    ):
-        return "Delegation is not permitted at this depth."
-    return api._oneshot_spawn_budget(parent, count)
+        return 0, "Delegation paused or unavailable."
+    if api._get_max_spawn_depth() < 1 or getattr(parent, "_delegate_depth", 0):
+        return 0, "Delegation is not permitted at this depth."
+    # Recheck after preflight, before charging any one-shot budget. A later
+    # host snapshot can tighten but never raise the original chat limit.
+    limit = min(limit, ceiling())
+    if limit < 1:
+        return (
+            0,
+            "Delegation limits unavailable. Check Hermes configuration. No task sent.",
+        )
+    return limit, api._oneshot_spawn_budget(parent, count)
 
 
 def _observe(child, progress):
