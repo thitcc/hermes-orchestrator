@@ -6,34 +6,37 @@ Choose who plans the work and who executes it in each Hermes chat. The orchestra
 
 ## Install from Git
 
-In **Capabilities → Plugins → Install from Git**, paste **one** of these sources. Review the components and commit shown before installing. Git must be available to the app.
+The **agent plugin** runs on the backend that owns your chat. It provides `/orch`, tools and policy hooks. The optional **Desktop UI** runs in the app and adds controls beside the model picker. Installing the UI alone cannot start an executor.
 
-### Agent already installed on a remote backend
-
-On the computer running Hermes Desktop, paste this path exactly as shown. On Windows, you don't need to find or create a plugin folder.
-
-```text
-thitcc/hermes-orchestrator/ui/hermes-orchestrator
-```
-
-Under **Advanced → This package includes**, check that **Desktop UI · hermes-orchestrator** is the only component. If **Agent plugin** also appears, cancel and paste the full path above. Leave **Force reinstall** off for the first attempt.
+**Before installing:** this is third-party code, not a Nous catalog install. The agent can run tools with the backend account’s permissions. A single delegated task can edit files, and providers can receive project content. [Review access, scanner warnings and version pinning](docs/installation.md) before trusting a revision.
 
 ### New installation
 
-To install both **Agent plugin** and **Desktop UI**, use the repository root:
+In **Settings → Plugins → Install from Git**, paste:
 
 ```text
-https://github.com/thitcc/hermes-orchestrator
+thitcc/hermes-orchestrator
 ```
 
-Choose the backend profile and enable the plugin. With a remote connection, the agent runs on the backend and the UI runs on the computer running Desktop.
+Choose **Review repository**. Check the connected profile, commit and both components (**Agent plugin** and **Desktop UI**). Install only if they match what you reviewed. If the scanner blocks the install, [inspect the findings](docs/installation.md#when-the-scanner-stops-the-install) before retrying. For commands without Desktop, [install the agent from a specific commit](docs/installation.md#pin-the-agent-to-a-commit).
+
+### Agent already installed on a remote backend
+
+If `/orch status` works but native Desktop has no control, first try `/orch show` and **Reload desktop plugins**. If the UI is missing, use **Install from Git** with:
+
+```text
+thitcc/hermes-orchestrator/desktop
+```
+
+Expect **Desktop UI** only. Cancel if the dialog includes **Agent plugin** or the commit differs from the backend. [Use the matching file for a pinned backend](docs/installation.md#match-a-remote-backend).
 
 ### If the installer says “already exists”
 
-- **`Plugin 'hermes-orchestrator' already exists`** means the agent plugin is already installed. If you only need the UI, cancel and use the [Desktop-only path](#agent-already-installed-on-a-remote-backend). Don't force a reinstall of both components.
-- **`Desktop plugin 'hermes-orchestrator' already exists`** means the local plugin folder already exists. If the control already works, cancel. To replace the local copy, first confirm the preview lists **Desktop UI only**. Back up any local edits, turn on **Force reinstall**, then click **Retry**. This replaces the local UI folder without reinstalling the remote agent.
+Check which component is present. An existing agent is not a reason to replace both components. If the UI is already installed, check that it is enabled and reload it. Use **Force reinstall** only for a [deliberate replacement](docs/installation.md#upgrade-or-roll-back).
 
-After installation, look for the icon next to the model selector. Click it to open **Orchestrator → Enable for this chat**. If the icon is missing, check that the plugin is enabled in **Plugins**, run **Reload desktop plugins**, and verify the connected agent profile.
+### Verify without running a task
+
+In a new project chat, send `/orch status` by itself. Expect `Orchestrator OFF` and the selected pair. If it becomes an ordinary message, check the profile, plugin activation and [client support](#use-commands-without-an-icon). In Desktop, open the control beside the model picker and compare the pair before turning it on.
 
 ## Use commands without an icon
 
@@ -147,18 +150,18 @@ These are shortcuts and examples, not a fixed list. The picker uses configured H
 
 ## Upgrade and rollback
 
-Finish or cancel outstanding work first. Back up the profile's `orchestrator` directory with the gateway stopped. Update the agent and UI together; reload the agent and Desktop plugins and verify `/orch status` plus `/orch models`. The Desktop-only Git installer may follow the latest commit; use matching files from the intended revision when pinning or reverting.
+Upgrading from 0.4.0 to 0.4.1? Only the agent changed. Keep the existing Desktop UI. Old unqualified Qwen routes stay disabled until you explicitly select the intended provider and model again.
 
-Existing chat settings stay in place. Old unqualified Qwen routes stay disabled until you explicitly select the provider and model. Choose the entry under the correct provider in Desktop, or copy the full `provider/model` from `/orch models qwen` into the pair command. Changing effort or enabling alone cannot confirm the endpoint. No YAML changes are needed. To roll back, restore both components from the same previous revision. Unsupported routes appear disabled to the older build. Editing a chat on the old version supersedes that chat's newer policy. Keep the receipt database; reverting software does not revert project edits.
+[Upgrade, roll back or uninstall](docs/installation.md#upgrade-or-roll-back) after checking `/orch jobs`. Keep the profile’s receipts: restoring an old database can make the plugin lose track of a write that already happened.
 
 ## Trust and compatibility
 
 - Install only code you trust. Agent tools can read or change project files. A project folder is not a sandbox. A local orchestrator does not keep work local when the executor is a cloud service. Do not include secrets in delegated goals.
 - Neon runs `agy` as a separate agent on the **backend** in the project directory already bound to the chat, with a local terminal backend. The goal can be visible in process arguments. See the [CLI contract and limits](docs/antigravity.md).
 - Chat settings are stored in the agent profile under `orchestrator/preferences.sqlite3`. The plugin does not change the global default model. A refusal or timeout does not undo work already done.
-- The tested setup uses in-process plugins and native delegation. The native adapter uses internal Hermes APIs for per-worker effort. The UI uses composer layout selectors. Both can change between Hermes releases; re-test after upgrades. Do not weaken your isolation settings to bypass an error.
+- The gateway suite covers in-process plugins and native delegation. The native adapter uses internal Hermes APIs for per-worker effort. The UI uses composer layout selectors. Both can change between Hermes releases; re-test after upgrades. Do not weaken your isolation settings to bypass an error.
 
-[Compatibility](docs/compatibility.md) · [Testing](docs/testing.md) · [Design notes](DESIGN.md) · [Hermes documentation](https://hermes-agent.nousresearch.com/docs)
+[Installation and recovery](docs/installation.md) · [Security policy](SECURITY.md) · [Compatibility](docs/compatibility.md) · [Testing](docs/testing.md) · [Design notes](DESIGN.md) · [Hermes documentation](https://hermes-agent.nousresearch.com/docs)
 
 ## License
 
