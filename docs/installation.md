@@ -28,7 +28,7 @@ hermes plugins install thitcc/hermes-orchestrator --ref FULL_COMMIT_SHA --no-ena
 
 With Hermes Agent 1.1.2, the [0.4.1 tree tested here](https://github.com/thitcc/hermes-orchestrator/tree/95474824aa71fce718290157099d6996bbae17f2) produced `CAUTION` and the CLI blocked installation. The scanner examined the whole repository:
 
-- The high-severity `sudo` finding in [ci/offline.sh](../ci/offline.sh) creates an isolated test network on a GitHub runner. The plugin does not run this script. **Do not install with sudo.** Other findings involved workflows, tests and local test URLs.
+- The high-severity privilege escalation warning points to [ci/offline.sh](../ci/offline.sh). That script uses administrator privileges on a GitHub runner to isolate the test network, then drops them before running tests. The plugin does not run it. **Install as your normal user, not as root.** Other findings involved workflows, tests and local test URLs.
 - The subprocess in [engine/antigravity.py](../engine/antigravity.py) is real runtime behavior. Decide whether you trust the executable and the account it runs under.
 
 Read every finding for **your** commit. If anything is unexpected, stop. For a reviewed `CAUTION` only, Hermes 1.1.2 accepts `--force` on the same pinned install command. It can also replace an existing copy: check the target and back it up first. Do not force an unexplained conflict. Leave scanning on. A `DANGEROUS` verdict is a hard stop. If the repository moved during Desktop review, review the new commit or keep the old one.
@@ -52,7 +52,7 @@ Follow any reload instructions Hermes prints. Send `/orch status` alone in a new
 
 ## Match a remote backend
 
-For native Desktop, [the `/desktop` source](../README.md#agent-already-installed-on-a-remote-backend) installs the UI without replacing the remote agent. Check the commit before accepting it. If the backend is pinned to a different revision:
+For native Desktop, [the UI-only Git source](../README.md#agent-already-installed-on-a-remote-backend) installs the UI without replacing the remote agent. Check the commit before accepting it. If the backend is pinned to a different revision:
 
 1. Open that exact commit on GitHub and download the raw `desktop/plugin.js` file. Compare it with the installed agent’s `desktop/plugin.js` if available.
 2. In native Desktop, choose **Open Desktop plugins folder**. For a new standalone installation, create `hermes-orchestrator` there and put `plugin.js` inside. Do not overwrite a folder managed by a local agent package.

@@ -2,7 +2,7 @@
 
 Choose who plans the work and who executes it in each Hermes chat. The orchestrator stays in Hermes, delegates a complete task, then checks the result. For example, use a local Qwen 4 model to lead and Gemini 4 Neon to implement a change.
 
-**Experimental · 0.4.1** — Independent plugin for Hermes Agent 1.1.0 and 1.1.1 on Linux, with optional Hermes Desktop 1.1.0 controls. Not an official catalog entry.
+**Experimental · 0.4.1** — Independent plugin tested with Hermes Agent 1.1.0, 1.1.1 and 1.1.2 on Linux, with optional Hermes Desktop 1.1.0 controls. Not an official catalog entry.
 
 ## Install from Git
 
@@ -12,7 +12,7 @@ The **agent plugin** runs on the backend that owns your chat. It provides `/orch
 
 ### New installation
 
-In **Settings → Plugins → Install from Git**, paste:
+Open **Plugins → Install from Git** in Desktop and paste:
 
 ```text
 thitcc/hermes-orchestrator
@@ -25,10 +25,10 @@ Choose **Review repository**. Check the connected profile, commit and both compo
 If `/orch status` works but native Desktop has no control, first try `/orch show` and **Reload desktop plugins**. If the UI is missing, use **Install from Git** with:
 
 ```text
-thitcc/hermes-orchestrator/desktop
+thitcc/hermes-orchestrator/ui/hermes-orchestrator
 ```
 
-Expect **Desktop UI** only. Cancel if the dialog includes **Agent plugin** or the commit differs from the backend. [Use the matching file for a pinned backend](docs/installation.md#match-a-remote-backend).
+Expect **Desktop UI · hermes-orchestrator** only. Leave **Force reinstall** off. Cancel if the dialog includes **Agent plugin** or the commit differs from the backend. [Use the matching file for a pinned backend](docs/installation.md#match-a-remote-backend).
 
 ### If the installer says “already exists”
 
