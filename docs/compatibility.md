@@ -44,6 +44,8 @@ The same transaction records the request fingerprint and a receipt. A new admiss
 
 The PR title check validates format, case and length on edits without rerunning the suites. Reviewers check imperative English. External Actions use audited commit pins with release comments; update those independently of the Hermes resolver.
 
+GitHub runs CodeQL separately through its default setup for Python, JavaScript/TypeScript and GitHub Actions. A successful analysis job means the scan ran, not that it found nothing. Check the CodeQL results on the PR before merging. If an alert appears in both `desktop/plugin.js` and `ui/hermes-orchestrator/plugin.js`, verify the fix in both copies. [Report suspected vulnerabilities privately](../SECURITY.md).
+
 ## Sources
 
 [1] https://github.com/NousResearch/hermes-agent/compare/v1.0.8...v1.1.0
