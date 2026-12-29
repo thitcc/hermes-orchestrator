@@ -38,10 +38,26 @@ def backend(xml):
     print(f"{len(cases)} backend checks passed")
 
 
+CHROMIUM_CONTRACTS = {
+    "activity.spec.cjs": (
+        "scope cancellation to one live batch; a request is not a terminal outcome",
+        "turning off or hiding the trigger preserves live supervision and queued task stops",
+        "do not leak a stale session's pending preference, detail or stop confirmation into the next composer",
+    ),
+    "control.spec.cjs": (
+        "Off and Default are distinct; only leader effort switches the chat model",
+        "unavailable saved effort needs explicit repair before switching the chat",
+        "parallel limit saves per chat, honors the ceiling and returns to inheritance",
+    ),
+    "native.spec.cjs": ("real ChatBar",),
+}
+
+
 def chromium(report):
     missing = {
-        (file, profile)
-        for file in ("control.spec.cjs", "native.spec.cjs", "activity.spec.cjs")
+        (file, title, profile)
+        for file, titles in CHROMIUM_CONTRACTS.items()
+        for title in titles
         for profile in ("desktop", "mobile")
     }
     stack = list(report["suites"])
@@ -50,14 +66,14 @@ def chromium(report):
         stack.extend(suite.get("suites", []))
         for spec in suite["specs"]:
             for case in spec["tests"]:
-                key = (Path(suite["file"]).name, case["projectName"])
+                key = (Path(suite["file"]).name, spec["title"], case["projectName"])
                 if case["status"] != "expected" or [
                     r["status"] for r in case["results"]
                 ] != ["passed"]:
                     raise ValueError(f"non-passing or retried test: {key}")
                 missing.discard(key)
     if missing:
-        raise ValueError(f"missing Chromium suites: {missing}")
+        raise ValueError(f"missing Chromium contracts: {sorted(missing)}")
 
 
 if __name__ == "__main__":

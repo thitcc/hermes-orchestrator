@@ -31,7 +31,7 @@ The same transaction records the request fingerprint and a receipt. A new admiss
 
 ## Choosing a runtime
 
-* **PR, main push and manual CI:** resolve the latest stable release once and send the exact commit to backend, gateway and Chromium in parallel. `resolve` records it in the run summary. A new run may resolve a newer release. A rerun of one job uses its existing matrix. The SHA pins an experiment, not our support policy.
+* **PR, main push and manual CI:** resolve the latest stable release once and send the exact commit to backend, gateway and Chromium in parallel. Check names end in `stable` so they stay the same across releases. `resolve` records the exact tag and commit in the run summary. A new run may resolve a newer release. A rerun of one job uses its existing matrix. The SHA pins an experiment, not our support policy.
 * **Hermes compatibility:** every Tuesday at 08:23 UTC and on manual dispatch, run the same suites against stable and upstream `main`, once if identical. Matrix failures are independent. This workflow runs on the default branch on schedule; it does not make development HEAD a PR prerequisite.
 * **Historical releases:** reproduce locally with a detached checkout of the recorded commit and that checkout’s tools and dependencies. Use [the local procedure](testing.md). No rotating N−1 matrix. Add a historical job only for a still-supported behavior that fixtures and stable cannot cover. Record the upstream change, representative commit, distinguishing assertion and removal criterion here first. Replace or delete it once redundant or out of support.
 
