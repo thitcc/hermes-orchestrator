@@ -1,6 +1,6 @@
 import unittest
 
-from gate import backend, chromium
+from gate import CHROMIUM_CONTRACTS, backend, chromium
 
 
 class Coverage(unittest.TestCase):
@@ -28,32 +28,49 @@ class Coverage(unittest.TestCase):
         with self.assertRaises(ValueError):
             backend(xml)
 
-    def test_require_both_compositor_profiles(self):
-        suites = [
-            {
-                "file": f,
-                "specs": [
+    def chromium_suites(self):
+        def spec(title):
+            return {
+                "title": title,
+                "tests": [
                     {
-                        "tests": [
-                            {
-                                "projectName": profile,
-                                "status": "expected",
-                                "results": [{"status": "passed"}],
-                            }
-                            for profile in ("desktop", "mobile")
-                        ]
+                        "projectName": profile,
+                        "status": "expected",
+                        "results": [{"status": "passed"}],
                     }
+                    for profile in ("desktop", "mobile")
                 ],
             }
-            for f in ("control.spec.cjs", "native.spec.cjs", "activity.spec.cjs")
+
+        return [
+            {"file": file, "specs": [spec(t) for t in titles] + [spec("extra")]}
+            for file, titles in CHROMIUM_CONTRACTS.items()
         ]
+
+    def test_require_each_contract_in_both_profiles(self):
+        suites = self.chromium_suites()
         chromium({"suites": suites})
         with self.assertRaises(ValueError):
-            chromium({"suites": suites[:2]})
-        case = suites[-1]["specs"][0]["tests"][-1]
+            chromium({"suites": suites[:-1]})
+        for suite in suites:
+            for spec in suite["specs"][:-1]:
+                for case in list(spec["tests"]):
+                    spec["tests"].remove(case)
+                    with (
+                        self.subTest(title=spec["title"], profile=case["projectName"]),
+                        self.assertRaises(ValueError),
+                    ):
+                        chromium({"suites": suites})
+                    spec["tests"].append(case)
+
+    def test_reject_non_passing_or_retried_extra_tests(self):
+        suites = self.chromium_suites()
+        case = suites[0]["specs"][-1]["tests"][0]
         for status in ("skipped", "flaky"):
             case["status"] = status
             with self.assertRaises(ValueError):
                 chromium({"suites": suites})
+        case["status"] = "expected"
+        case["results"].append({"status": "passed"})
         with self.assertRaises(ValueError):
-            chromium({"suites": suites[:1]})
+            chromium({"suites": suites})

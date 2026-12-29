@@ -19,11 +19,16 @@ class Resolution(unittest.TestCase):
         responses["commits/main"] = stable
         self.assertEqual(len(resolve(responses.get, True)), 1)
 
-    def test_bad_refs_cannot_reach_the_matrix(self):
-        for value in ("main", "v1.2.3\n", "v1.2.3; touch file", "v1.2.3"):
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                resolve(
-                    lambda path, value=value: (
-                        value if path == "releases/latest" else "not-a-sha"
-                    )
-                )
+    def test_invalid_release_tags_even_with_a_valid_sha(self):
+        for tag in ("main", "v1.2.3\n", "v1.2.3; touch file"):
+            responses = {"releases/latest": tag, f"commits/{tag}": "a" * 40}
+            with (
+                self.subTest(tag=tag),
+                self.assertRaisesRegex(ValueError, "release tag"),
+            ):
+                resolve(responses.__getitem__)
+
+    def test_invalid_sha_for_a_valid_tag(self):
+        responses = {"releases/latest": "v1.2.3", "commits/v1.2.3": "not-a-sha"}
+        with self.assertRaisesRegex(ValueError, "commit SHA"):
+            resolve(responses.__getitem__)
