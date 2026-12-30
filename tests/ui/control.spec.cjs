@@ -3,6 +3,7 @@ const { test, expect } = require("@playwright/test"),
   path = require("node:path"),
   fs = require("node:fs"),
   os = require("node:os"),
+  settings = require("./settings.cjs"),
   { execFileSync } = require("node:child_process");
 const root = path.resolve(__dirname, "../..");
 async function setup(page, info) {
@@ -31,13 +32,7 @@ async function setup(page, info) {
       return { save: false, has_saved: false };
     expect(name).toBe("plugin.hermes-orchestrator.settings");
     if (p.catalog && outage) return { error: "offline" };
-    return JSON.parse(
-      execFileSync("python", [path.join(__dirname, "rpc.py")], {
-        env,
-        input: JSON.stringify(p),
-        encoding: "utf8",
-      }),
-    );
+    return settings(env, p);
   });
   const bundle = esbuild.buildSync({
     entryPoints: [path.join(__dirname, "app.js")],

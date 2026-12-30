@@ -2,7 +2,7 @@ const { test, expect } = require("@playwright/test"),
   path = require("node:path"),
   fs = require("node:fs"),
   os = require("node:os"),
-  { execFileSync } = require("node:child_process");
+  settings = require("./settings.cjs");
 const root = path.resolve(__dirname, "../..");
 test("real ChatBar", async ({ page }, info) => {
   test.setTimeout(70000);
@@ -37,13 +37,7 @@ test("real ChatBar", async ({ page }, info) => {
     if (name === "plugin.hermes-orchestrator.retention")
       return { save: false, has_saved: false };
     expect(name).toBe("plugin.hermes-orchestrator.settings");
-    return JSON.parse(
-      execFileSync("python", [path.join(__dirname, "rpc.py")], {
-        env,
-        input: JSON.stringify(p),
-        encoding: "utf8",
-      }),
-    );
+    return settings(env, p);
   });
   await page.goto(
     "http://127.0.0.1:" + Number(process.env.HO_NATIVE) + "/orch.html",
@@ -129,9 +123,9 @@ test("real ChatBar", async ({ page }, info) => {
   expect(model.x - pos.width - pos.x).toBeCloseTo(5, 0);
   const initial = await page.locator("[data-slot=composer-root]").boundingBox();
   await btn.click({ timeout: 2400 });
-  await page
-    .getByRole("switch", { name: "Enable for this chat" })
-    .click({ timeout: 2400 });
+  const enable = page.getByRole("switch", { name: "Enable for this chat" });
+  await expect(enable).toBeEnabled();
+  await enable.click({ timeout: 2400 });
   await expect(btn).toHaveAttribute("aria-pressed", "true");
   const centered = await button("Decrease").evaluate((el) => {
     const range = document.createRange();
