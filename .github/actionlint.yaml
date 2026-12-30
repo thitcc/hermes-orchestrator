@@ -1,0 +1,5 @@
+paths:
+  .github/workflows/hermes-compat.yml:
+    ignore:
+      # Remove when actionlint supports jobs.<job_id>.cache-mode (missing in 1.7.12).
+      - '^unexpected key "cache-mode" for "job" section\.'
