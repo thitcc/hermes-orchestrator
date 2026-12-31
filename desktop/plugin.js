@@ -4,6 +4,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import {
   useQuery,
@@ -47,6 +48,7 @@ const css = `
 .ho-cut{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .ho-panel header span{flex:1}
 .ho-panel button[role=switch]{justify-content:space-between;width:100%}
+.ho-panel button[role=switch] svg{margin-right:auto}
 .ho-panel button[role=switch]::after{content:'';width:30px;height:18px;flex:none;border-radius:12px;background:var(--ui-stroke-secondary);box-shadow:inset 0 0 0 1px var(--ui-stroke-secondary);background-image:radial-gradient(circle at 9px center,var(--ui-text-primary) 6px,transparent 7px)}
 .ho-panel button[aria-checked=true]::after{background-color:var(--ho-ink);background-image:radial-gradient(circle at 21px center,var(--ho-surface) 6px,transparent 7px)}
 .ho-settings:not(:empty){border-top:1px solid var(--ui-stroke-secondary);margin-top:6px}
@@ -109,6 +111,24 @@ const icon = (name) =>
       "aria-hidden": true,
     },
     h("path", { d: paths[name] }),
+  );
+const triggerIcon = (bird) =>
+  h(
+    "svg",
+    {
+      width: 16,
+      height: 16,
+      viewBox: bird ? "0 0 100 100" : "0 0 24 24",
+      fill: bird ? "currentColor" : "none",
+      stroke: bird ? "none" : "currentColor",
+      strokeWidth: 2,
+      "aria-hidden": true,
+    },
+    h("path", {
+      d: bird
+        ? "M2 23L59 42L48 60Z M42 3L69 33L65 39L42 31Z M49 66L65 44L83 29L99 39L85 39L70 67L15 92L40 65L52 61Z"
+        : "M5 9a3 3 0 1 1 0-6 3 3 0 1 1 0 6Zm14 12a3 3 0 1 1 0-6 3 3 0 1 1 0 6ZM8 6h8a3 3 0 1 1 0 6H8a3 3 0 1 0 0 6h8",
+    }),
   );
 const modelName = (key, item) =>
   key === "neon" ? "Gemini 4 Neon" : item.model;
@@ -545,7 +565,7 @@ function PersonalSettings({ id, dismiss }) {
     notice && h("div", { role: "status" }, notice),
   );
 }
-function Control({ id }) {
+function Control({ id, bird, toggleBird }) {
   const root = useRef(),
     btn = useRef(),
     menu = useRef(),
@@ -561,6 +581,7 @@ function Control({ id }) {
     [view, setView] = useState(null),
     [error, fail] = useState(""),
     [catalogError, setCatalogError] = useState(""),
+    [birdError, setBirdError] = useState(false),
     [saving, save] = useState(false);
   const busy = useValue(host.state.busyBySession)[id],
     blocked = busy || saving;
@@ -568,6 +589,7 @@ function Control({ id }) {
     setOpen(value);
     if (!value) {
       backTo.current = null;
+      setBirdError(false);
       setView(null);
     }
   }
@@ -1034,21 +1056,7 @@ function Control({ id }) {
         onLostPointerCapture: end,
         onKeyDown: nudge,
       },
-      h(
-        "svg",
-        {
-          width: 16,
-          height: 16,
-          viewBox: "0 0 24 24",
-          stroke: "currentColor",
-          fill: "none",
-          strokeWidth: 2,
-          "aria-hidden": true,
-        },
-        h("path", {
-          d: "M5 9a3 3 0 1 1 0-6 3 3 0 1 1 0 6Zm14 12a3 3 0 1 1 0-6 3 3 0 1 1 0 6ZM8 6h8a3 3 0 1 1 0 6H8a3 3 0 1 0 0 6h8",
-        }),
-      ),
+      triggerIcon(bird),
       floating && state.text && h("span", null, pair),
     ),
     h(
@@ -1151,6 +1159,24 @@ function Control({ id }) {
                     onClick: () => change({ pos: null }),
                   },
                   "Reset position",
+                ),
+              h(
+                "button",
+                {
+                  type: "button",
+                  role: "switch",
+                  "aria-checked": bird,
+                  title: "Use the bird icon in all chats on this device",
+                  onClick: () => setBirdError(!toggleBird()),
+                },
+                "Bird",
+                triggerIcon(true),
+              ),
+              birdError &&
+                h(
+                  "div",
+                  { role: "alert" },
+                  "Could not save Bird on this device.",
                 ),
               history &&
                 open &&
@@ -2008,14 +2034,35 @@ function Activity({ id, busy, history, hidden, off }) {
   );
 }
 
-function Slot() {
-  const { sessionId } = useComposerSession();
-  return sessionId ? h(Control, { key: sessionId, id: sessionId }) : null;
+// Storage events reach other windows, not sibling composers in this one.
+const birdChanged = "hermes-orchestrator:bird";
+function subscribeBird(refresh) {
+  window.addEventListener("storage", refresh);
+  window.addEventListener(birdChanged, refresh);
+  return () => {
+    window.removeEventListener("storage", refresh);
+    window.removeEventListener(birdChanged, refresh);
+  };
 }
 export default {
   id: "hermes-orchestrator",
   name: "Hermes Orchestrator",
   register(ctx) {
+    const readBird = () => ctx.storage.get("bird", false) === true;
+    function toggleBird() {
+      const next = !readBird();
+      ctx.storage.set("bird", next);
+      if (ctx.storage.get("bird", null) !== next) return false;
+      window.dispatchEvent(new Event(birdChanged));
+      return true;
+    }
+    function Slot() {
+      const { sessionId } = useComposerSession();
+      const bird = useSyncExternalStore(subscribeBird, readBird);
+      return sessionId
+        ? h(Control, { key: sessionId, id: sessionId, bird, toggleBird })
+        : null;
+    }
     ctx.register({ id: "route", area: "composer.top", render: Slot });
   },
 };

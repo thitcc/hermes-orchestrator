@@ -26,7 +26,14 @@ spacing:
   small: 6px
   medium: 10px
   large: 12px
+  icon: 16px
 components:
+  trigger-icon:
+    size: "{spacing.icon}"
+    textColor: "{colors.secondary}"
+  trigger-icon-active:
+    size: "{spacing.icon}"
+    textColor: "{colors.accent}"
   exception-filter:
     backgroundColor: "{colors.tint}"
     textColor: "{colors.accent}"
@@ -108,6 +115,8 @@ Arraste direto, sem inércia, após 4 px. Guardar proporções por conversa. Can
 ## Components
 
 Um único botão nos quatro estados: desligado, fixo destacado, flutuante compacto, flutuante com nomes e esforços. O flutuante oferece o resumo e a opção de restaurar a posição salva. O seletor nativo do Hermes permanece separado.
+
+**Bird** começa desligado. O interruptor mostra uma prévia do Fold ao lado do nome, antes de `Personal settings`. Quando ligado, troca apenas o desenho do botão pelo pássaro de papel. Ambos os ícones medem 16 × 16 px e herdam a cor do botão (`currentColor`). Preservar o nome acessível, o realce e a área de toque. A escolha vale para todas as conversas neste Desktop, mesmo com a orquestração desligada. Se o armazenamento local recusar a gravação, manter o ícone anterior e avisar no menu.
 
 Manter provedor, modelo e esforço visíveis para cada papel. Agrupar o catálogo por origem, sem confundir assinatura com API. Mostrar o ID do modelo e reservar 90 px para o esforço (80 px no toque), com 6 px entre os campos. Preservar a seleção indisponível com aviso, sem substituí-la. Neon é exclusivo de execução e oferece XHigh. Nos demais, seguir os níveis disponíveis ou Default quando não houver ajuste. High é a sugestão inicial.
 
