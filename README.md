@@ -47,6 +47,8 @@ Using Hermes without Desktop? Skip to [slash commands](#slash-commands).
 
 Compact view: [Settings](docs/settings-touch.png) · [Model picker](docs/catalog-touch.png) · [Activity](docs/supervision-touch.png)
 
+Turn on **Bird** to use a paper bird as the control icon across chats on this device. Turn it off to restore the original icon. Neither choice affects which models run.
+
 ## Follow the work
 
 When work starts, open **Orchestration** above the message field. A count of `1/4` means one task has finished. Open it to check the outcome: warnings, failures and cancellations count too.

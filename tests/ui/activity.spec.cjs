@@ -962,6 +962,67 @@ test("a routing write without capability metadata does not remove supervision or
   expect(calls.filter(([, p]) => p.action)).toEqual([]);
   expect(errors).toEqual([]);
 });
+
+test("Bird changes only the Desktop icon across chats and reloads", async ({
+  page,
+}) => {
+  const settings = { enabled: false };
+  const { calls, errors } = await mount(page, [], undefined, settings);
+  const trigger = page.locator(".ho-trigger");
+  const path = trigger.locator("svg path");
+  const original = await path.getAttribute("d");
+  const bird = page.getByRole("switch", { name: "Bird", exact: true });
+  await press(trigger);
+  await expect(bird).not.toBeChecked();
+  await press(bird);
+  await expect(bird).toBeChecked();
+  const fold = await bird.locator("svg path").getAttribute("d");
+  expect(fold).not.toBe(original);
+  await expect(path).toHaveAttribute("d", fold);
+  await expect(trigger).toHaveAttribute("aria-pressed", "false");
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+
+  Object.assign(settings, { enabled: true, floating: true, text: true });
+  await changeChat(page, "another");
+  await expect(trigger).toHaveText("Astra High → Neon High");
+  await expect(path).toHaveAttribute("d", fold);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(path).toHaveAttribute("d", fold, { timeout: 15000 });
+  await press(trigger);
+  await bird.press("Space");
+  await expect(bird).not.toBeChecked();
+  await expect(path).toHaveAttribute("d", original);
+  expect(calls.filter(([m, p]) => m === "session.model" || p.changes)).toEqual(
+    [],
+  );
+  expect(errors).toEqual([]);
+});
+
+test("Bird reports a blocked save without changing the icon", async ({
+  page,
+}) => {
+  const { errors } = await mount(page, []);
+  const trigger = page.locator(".ho-trigger");
+  const path = trigger.locator("svg path");
+  const original = await path.getAttribute("d");
+  await press(trigger);
+  await page.evaluate(() => {
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === "hermes.plugin.hermes-orchestrator.bird")
+        throw new DOMException("Storage full", "QuotaExceededError");
+      return set.call(this, key, value);
+    };
+  });
+  const bird = page.getByRole("switch", { name: "Bird" });
+  await press(bird);
+  await expect(page.getByRole("alert")).toContainText("Could not save Bird");
+  await expect(bird).not.toBeChecked();
+  await expect(path).toHaveAttribute("d", original);
+  expect(errors).toEqual([]);
+});
+
 test("old settings never receive history, retention or batch cancellation requests", async ({
   page,
 }) => {
