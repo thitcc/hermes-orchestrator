@@ -53,6 +53,8 @@ Turn on **Bird** to use a paper bird as the control icon across chats on this de
 
 When work starts, open **Orchestration** above the message field. A count of `1/4` means one task has finished. Open it to check the outcome: warnings, failures and cancellations count too.
 
+In **Taskbar**, choose what to show across chats on this device. **All** (default) keeps the previous run visible. **Active only** hides it when the turn ends. **Hidden** hides the bar even while tasks run. You can change this setting mid-run or check progress with `/orch jobs`. Hiding the bar doesn't stop tasks or clear history.
+
 Turning orchestration off blocks new delegations. Running and queued tasks continue. To stop them, choose **Stop task** for one task or **Cancel batch** for the group. Cancellation does not undo file changes.
 
 ### Save execution summaries
