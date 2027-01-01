@@ -20,7 +20,7 @@ import { emitGatewayEvent } from '@/contrib/events'
 import { $sessionStates } from '@/store/session-states'
 import { setSessionTodos } from '@/store/todos'
 import { setSelectedStoredSessionId } from '@/store/session'
-import { useState } from 'react'
+import { useState as useOrchState } from 'react'
 window.orchEvent=emitGatewayEvent
 const id='portal-composer-alignment'
 window.orchBusy=(busy)=>{
@@ -33,18 +33,13 @@ host.request=(...args)=>window.rpc(...args)
 loadRuntimePlugin(source,'hermes-orchestrator',{defaultEnabled:true}).then(id=>document.documentElement.dataset.orch=id||'failed')
 """
 body = base.read_text()
-assert "document.documentElement.dataset.shell" in body
+assert "function Harness() {" in body
 body = (
-    body.replace(
-        "document.documentElement.dataset.shell",
-        loader + "\ndocument.documentElement.dataset.shell",
-        1,
-    )
-    .replace("'deepseek-v4.1-flash'", "'gpt-6.3-astra'")
+    body.replace("'deepseek-v4.1-flash'", "'gpt-6.3-astra'")
     .replace("'deepseek'", "'openai-codex'")
     .replace(
         "function Harness() {",
-        "function Harness() { const [sid,setSid]=useState(id);window.orchChat=setSid;",
+        "function Harness() { const [sid,setSid]=useOrchState(id);window.orchChat=setSid;",
     )
     .replace('sessionId="portal-composer-alignment"', "sessionId={sid}")
     .replace("<MemoryRouter>", "<MemoryRouter initialEntries={[`/${id}`]}>")
@@ -54,7 +49,8 @@ body = (
     )
 )
 with target.open("x") as out:
-    out.write(body)
+    # The fixture can set the shell inside a conditional. Keep imports at module scope.
+    out.write(loader + body)
 with (app / "orch.html").open("x") as out:
     out.write(
         '<!doctype html><html><head><link rel="icon" href="data:,"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/src/test/orch-qa.tsx"></script></body></html>'
