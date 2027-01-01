@@ -1,5 +1,5 @@
 name: hermes-orchestrator
-version: 0.4.2
+version: 0.4.3
 description: Supervise parallel tasks with per-chat model routing and optional Desktop controls
 provides_tools: [orch_status, orch_execute]
 provides_hooks: [pre_llm_call, pre_tool_call, on_session_end]

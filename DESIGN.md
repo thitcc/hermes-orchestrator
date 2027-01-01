@@ -22,6 +22,7 @@ rounded:
   menu: 15px
   pill: 30px
   field: 8px
+  segment: 7px
 spacing:
   small: 6px
   medium: 10px
@@ -34,6 +35,18 @@ components:
   trigger-icon-active:
     size: "{spacing.icon}"
     textColor: "{colors.accent}"
+  taskbar-option:
+    rounded: "{rounded.segment}"
+    textColor: "{colors.secondary}"
+    height: 28px
+  taskbar-option-selected:
+    rounded: "{rounded.segment}"
+    backgroundColor: "{colors.tint}"
+    textColor: "{colors.accent}"
+    typography: "{typography.label}"
+  taskbar-option-touch:
+    rounded: "{rounded.segment}"
+    height: 44px
   exception-filter:
     backgroundColor: "{colors.tint}"
     textColor: "{colors.accent}"
@@ -124,11 +137,17 @@ Manter provedor, modelo e esforço visíveis para cada papel. Agrupar o catálog
 
 No modo somente comandos, `/orch hide` oculta o botão fixo ou flutuante e fecha o menu sem deixar espaço reservado. Modelo e esforço nativos continuam independentes. `/orch show` restaura o controle da conversa. Visibilidade não altera a dupla nem liga ou desliga a orquestração.
 
+### Visibilidade da barra · rodada 7
+
+Entre `Bird` e `Personal settings`, exibir `Taskbar` com três opções exclusivas. Usar texto de 12 px, fundo de realce e peso 625 na opção selecionada. Cada opção tem pelo menos 44 px de largura e 28 px de altura (44 px no toque). Permitir navegação pelas setas, foco visível e quebra do grupo para a linha seguinte quando faltar espaço. A descrição abaixo muda com a seleção.
+
+`All` é o padrão. `Active only` mostra o trabalho em andamento, inclusive a revisão confirmada pelo líder, e oculta `Previous orchestration`. `Hidden` oculta a barra mesmo em execução. A escolha vale para todas as conversas e janelas neste dispositivo. Em caso de erro de gravação, manter a escolha anterior e avisar. A barra pode voltar durante o turno pelo mesmo seletor. Não alterar o botão, a supervisão, a fila, a retenção ou as gavetas do Hermes.
+
 ### Supervisão
 
 - **Orchestration:** título destacado com tarefas encerradas/total, duração, contagem em execução e na fila, última atividade observada e avisos. Começar recolhido. Em lotes simultâneos, somar apenas os ativos; nunca somar a lista nativa de subagentes.
 - **Tarefa:** ícone e texto indicam o estado. Uma tarefa na fila não tem sessão nem duração de execução. O detalhe expõe o objetivo, o prompt público completo sob demanda e a ação de copiar. Para um filho confirmado, abrir a visualização da sessão Hermes. Para o Neon, mostrar atividade do CLI. Solicitar confirmação antes de interromper uma tarefa; diferenciar pedido de parada, cancelamento confirmado e interrupção externa.
-- **Fim do lote:** usar `Leader working` apenas se a conversa estiver ocupada e o Hermes confirmar o mesmo identificador de turno com estado `started`. Recolher em `Previous orchestration` quando o turno termina. `Previous tasks` continua sob controle do Hermes, inclusive quando a gaveta está fechada no celular.
+- **Fim do lote:** usar `Leader working` apenas se a conversa estiver ocupada e o Hermes confirmar o mesmo identificador de turno com estado `started`. Em `All`, recolher em `Previous orchestration` quando o turno termina. `Previous tasks` continua sob controle do Hermes, inclusive quando a gaveta está fechada no celular.
 - **Falha de conexão:** ocultar os detalhes e oferecer atualização sem repetir a tarefa. Não estimar porcentagens nem inferir progresso a partir da passagem do tempo.
 
 ### Resultados e exceções

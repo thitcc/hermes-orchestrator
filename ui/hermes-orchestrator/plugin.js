@@ -1,6 +1,7 @@
 import {
   createElement as h,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -76,11 +77,20 @@ const css = `
 .ho-levels button{justify-content:space-between}
 .ho-foot,.ho-limit small{display:block;color:var(--ui-text-secondary);font-size:11.5px}
 .ho-foot{padding:6px 9px}
+.ho-taskbar{display:flex;align-items:center;justify-content:space-between;gap:4px 8px;flex-wrap:wrap;padding:3px 9px;min-height:40px}
+.ho-taskbar>div{display:flex;gap:2px;padding:2px;border-radius:9px;background:color-mix(in srgb,var(--ui-text-primary) 6%,transparent)}
+.ho-taskbar label{box-sizing:border-box;position:relative;display:grid;place-items:center;padding:0 11px;min-width:44px;min-height:28px;border-radius:7px;color:var(--ui-text-secondary);font-size:12px;font-weight:530;white-space:nowrap}
+.ho-taskbar input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+@media(hover:hover){.ho-taskbar label:hover{background:color-mix(in srgb,currentColor 7%,transparent)}}
+.ho-taskbar label:has(:checked){color:var(--ho-ink);background:var(--ho-tint);font-weight:625}
+.ho-taskbar label:has(:focus-visible){outline:2px solid var(--ui-accent);outline-offset:-2px}
+.ho-taskbar+div{color:var(--ui-text-secondary);padding:1px 9px 6px;font-size:12px}
 .ho-limit{display:flex;align-items:center;gap:4px;padding:8px 9px;margin:6px 0;border-block:1px solid var(--ui-stroke-secondary)}
 .ho-limit div{flex:1}.ho-limit output{width:24px;text-align:center;font-variant-numeric:tabular-nums}
 .ho-limit button{justify-content:center;min-width:30px;background:color-mix(in srgb,currentColor 6%,transparent)}
 @media(pointer:coarse),(max-width:730px){.ho-limit{font-size:12px}.ho-limit button{min-width:44px}}
 @media(pointer:coarse),(max-width:730px){
+.ho-taskbar label{min-height:44px;padding-inline:8px}
 .ho-panel select,.ho-panel button,.ho-panel header button,.ho-group,.ho-search{min-height:44px}
 .ho-panel header button{min-width:44px}.ho-role{grid-template-columns:minmax(0,1fr) 80px;font-size:12.5px}
 .ho-rows .ho-entry{padding-left:18px}}
@@ -565,7 +575,50 @@ function PersonalSettings({ id, dismiss }) {
     notice && h("div", { role: "status" }, notice),
   );
 }
-function Control({ id, bird, toggleBird }) {
+const taskbarModes = {
+  all: ["All", "Show active and previous runs on this device."],
+  active: ["Active only", "Hide the bar when the turn ends."],
+  hidden: ["Hidden", "Tasks keep running. Use /orch jobs to check progress."],
+};
+
+function TaskbarSettings({ mode, onChange }) {
+  const name = useId();
+  return h(
+    "div",
+    null,
+    h(
+      "div",
+      {
+        className: "ho-taskbar",
+        role: "radiogroup",
+        "aria-label": "Taskbar",
+        "aria-describedby": name,
+      },
+      "Taskbar",
+      h(
+        "div",
+        null,
+        Object.entries(taskbarModes).map(([value, [label]]) =>
+          h(
+            "label",
+            { key: value },
+            h("input", {
+              type: "radio",
+              name,
+              value,
+              checked: mode === value,
+              onChange: () => onChange(value),
+            }),
+            label,
+          ),
+        ),
+      ),
+    ),
+    h("div", { id: name, "aria-live": "polite" }, taskbarModes[mode][1]),
+  );
+}
+
+function Control({ id, bird, taskbar, savePreference }) {
   const root = useRef(),
     btn = useRef(),
     menu = useRef(),
@@ -581,7 +634,7 @@ function Control({ id, bird, toggleBird }) {
     [view, setView] = useState(null),
     [error, fail] = useState(""),
     [catalogError, setCatalogError] = useState(""),
-    [birdError, setBirdError] = useState(false),
+    [appearanceError, setAppearanceError] = useState(""),
     [saving, save] = useState(false);
   const busy = useValue(host.state.busyBySession)[id],
     blocked = busy || saving;
@@ -589,7 +642,7 @@ function Control({ id, bird, toggleBird }) {
     setOpen(value);
     if (!value) {
       backTo.current = null;
-      setBirdError(false);
+      setAppearanceError("");
       setView(null);
     }
   }
@@ -832,6 +885,7 @@ function Control({ id, bird, toggleBird }) {
       id,
       busy: !!busy,
       history,
+      taskbar,
       hidden: state.hidden,
       off: !state.enabled,
     });
@@ -1167,16 +1221,26 @@ function Control({ id, bird, toggleBird }) {
                   role: "switch",
                   "aria-checked": bird,
                   title: "Use the bird icon in all chats on this device",
-                  onClick: () => setBirdError(!toggleBird()),
+                  onClick: () =>
+                    setAppearanceError(
+                      savePreference("bird", !bird) ? "" : "Bird",
+                    ),
                 },
                 "Bird",
                 triggerIcon(true),
               ),
-              birdError &&
+              h(TaskbarSettings, {
+                mode: taskbar,
+                onChange: (value) =>
+                  setAppearanceError(
+                    savePreference("taskbar", value) ? "" : "Taskbar",
+                  ),
+              }),
+              appearanceError &&
                 h(
                   "div",
                   { role: "alert" },
-                  "Could not save Bird on this device.",
+                  `Could not save ${appearanceError} on this device.`,
                 ),
               history &&
                 open &&
@@ -1863,7 +1927,7 @@ function BatchGroup({ job, age, grouped, ...props }) {
   );
 }
 let mountId = 0;
-function Activity({ id, busy, history, hidden, off }) {
+function Activity({ id, busy, history, taskbar, hidden, off }) {
   const [scope] = useState(() => ++mountId),
     [open, toggle] = useState(false),
     [now, tick] = useState(Date.now);
@@ -1939,15 +2003,18 @@ function Activity({ id, busy, history, hidden, off }) {
   );
   const leader = !!admission && !turn.isError && turn.data === true;
   const active = !!live.length || leader;
+  // A failed refresh is not evidence that the turn ended.
+  const visible =
+    taskbar !== "hidden" && (taskbar === "all" || active || query.isError);
   useEffect(() => {
-    if (!active && !(admission && turn.isPending)) toggle(false);
-  }, [active, admission, turn.isPending]);
+    if (!visible || (!active && !(admission && turn.isPending))) toggle(false);
+  }, [visible, active, admission, turn.isPending]);
   useEffect(() => {
-    if (!live.length || query.isError) return;
+    if (!visible || !live.length || query.isError) return;
     const timer = setInterval(() => tick(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [!!live.length, query.isError]);
-  if (hidden && !live.length) return null;
+  }, [visible, !!live.length, query.isError]);
+  if (!visible || (hidden && !live.length)) return null;
   if (query.isError)
     return h(
       "section",
@@ -2035,13 +2102,13 @@ function Activity({ id, busy, history, hidden, off }) {
 }
 
 // Storage events reach other windows, not sibling composers in this one.
-const birdChanged = "hermes-orchestrator:bird";
-function subscribeBird(refresh) {
+const appearanceChanged = "hermes-orchestrator:appearance";
+function subscribeAppearance(refresh) {
   window.addEventListener("storage", refresh);
-  window.addEventListener(birdChanged, refresh);
+  window.addEventListener(appearanceChanged, refresh);
   return () => {
     window.removeEventListener("storage", refresh);
-    window.removeEventListener(birdChanged, refresh);
+    window.removeEventListener(appearanceChanged, refresh);
   };
 }
 export default {
@@ -2049,18 +2116,30 @@ export default {
   name: "Hermes Orchestrator",
   register(ctx) {
     const readBird = () => ctx.storage.get("bird", false) === true;
-    function toggleBird() {
-      const next = !readBird();
-      ctx.storage.set("bird", next);
-      if (ctx.storage.get("bird", null) !== next) return false;
-      window.dispatchEvent(new Event(birdChanged));
+    function readTaskbar() {
+      const mode = ctx.storage.get("taskbar", "all");
+      return typeof mode === "string" && Object.hasOwn(taskbarModes, mode)
+        ? mode
+        : "all";
+    }
+    function savePreference(key, next) {
+      ctx.storage.set(key, next);
+      if (ctx.storage.get(key, null) !== next) return false;
+      window.dispatchEvent(new Event(appearanceChanged));
       return true;
     }
     function Slot() {
       const { sessionId } = useComposerSession();
-      const bird = useSyncExternalStore(subscribeBird, readBird);
+      const bird = useSyncExternalStore(subscribeAppearance, readBird);
+      const taskbar = useSyncExternalStore(subscribeAppearance, readTaskbar);
       return sessionId
-        ? h(Control, { key: sessionId, id: sessionId, bird, toggleBird })
+        ? h(Control, {
+            key: sessionId,
+            id: sessionId,
+            bird,
+            taskbar,
+            savePreference,
+          })
         : null;
     }
     ctx.register({ id: "route", area: "composer.top", render: Slot });

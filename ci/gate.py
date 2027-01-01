@@ -44,6 +44,7 @@ CHROMIUM_CONTRACTS = {
     "activity.spec.cjs": (
         "scope cancellation to one live batch; a request is not a terminal outcome",
         "turning off or hiding the trigger preserves live supervision and queued task stops",
+        "Taskbar visibility preserves live supervision and hides only the requested states",
         "do not leak a stale session's pending preference, detail or stop confirmation into the next composer",
     ),
     "control.spec.cjs": (

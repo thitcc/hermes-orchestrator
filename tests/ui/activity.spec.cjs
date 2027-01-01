@@ -963,6 +963,128 @@ test("a routing write without capability metadata does not remove supervision or
   expect(errors).toEqual([]);
 });
 
+const mode = (page, name) =>
+  page
+    .getByRole("radiogroup", { name: "Taskbar" })
+    .getByRole("radio", { name, exact: true });
+
+test("Taskbar visibility preserves live supervision and hides only the requested states", async ({
+  page,
+}) => {
+  const jobs = [],
+    job = batch();
+  const { calls, errors } = await mount(page, jobs);
+  const trigger = page.locator(".ho-trigger");
+  await busy(page, true);
+  jobs.push(job);
+  await expect(bar(page)).toContainText("2 running · 1 queued", {
+    timeout: 8000,
+  });
+  await press(trigger);
+  await expect(mode(page, "All")).toBeChecked();
+  await press(mode(page, "Hidden"));
+  await expect(page.locator(".ho-jobs")).toHaveCount(0);
+  await expect(trigger).toHaveAttribute("aria-pressed", "true");
+  job.completed = 4;
+  job.state = "complete";
+  job.items.slice(1).forEach((item) => (item.state = "completed"));
+  await expect
+    .poll(() => calls.some(([m]) => m === "session.resume"), { timeout: 8000 })
+    .toBe(true);
+  await expect(bar(page)).toHaveCount(0);
+  await press(mode(page, "Active only"));
+  await expect(bar(page)).toContainText("Leader working");
+  await busy(page, false);
+  await expect(bar(page)).toHaveCount(0);
+  await press(mode(page, "All"));
+  await expect(bar(page)).toContainText("Previous orchestration 4/4");
+  await expect(bar(page)).toContainText("1 warning");
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+  expect(
+    calls.filter(([m, p]) => m === "session.model" || p.changes || p.action),
+  ).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("Taskbar syncs across chats, windows and reloads independently of Bird", async ({
+  page,
+  context,
+}) => {
+  const other = await context.newPage();
+  const { errors } = await mount(page, [batch()]);
+  const peer = await mount(other, [batch()]);
+  await expect(bar(other)).toContainText("2 running");
+  await page.bringToFront();
+  const trigger = page.locator(".ho-trigger");
+  await press(trigger);
+  await press(page.getByRole("switch", { name: "Bird" }));
+  await mode(page, "All").press("ArrowRight");
+  await expect(mode(page, "Active only")).toBeChecked();
+  await expect(bar(page)).toContainText("2 running");
+  await press(mode(page, "Hidden"));
+  await expect(bar(other)).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await changeChat(page, "another");
+  await expect(bar(page)).toHaveCount(0);
+  await press(trigger);
+  await expect(mode(page, "Hidden")).toBeChecked();
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(trigger).toBeVisible({ timeout: 15000 });
+  await press(trigger);
+  await expect(mode(page, "Hidden")).toBeChecked();
+  await expect(page.getByRole("switch", { name: "Bird" })).toBeChecked();
+  await press(mode(page, "Active only"));
+  await expect(bar(other)).toContainText("2 running");
+  await expect(bar(page)).toContainText("2 running");
+  expect([...errors, ...peer.errors]).toEqual([]);
+});
+
+test("Taskbar offers refresh on an unknown state in Active only but not Hidden", async ({
+  page,
+}) => {
+  let offline = true;
+  const { calls, errors } = await mount(page, [batch()], (method) => {
+    if (method.endsWith(".activity") && offline) throw Error("offline");
+  });
+  const retry = action(page, "Refresh activity");
+  await expect(retry).toBeVisible();
+  await press(page.locator(".ho-trigger"));
+  await press(mode(page, "Hidden"));
+  await expect(page.locator(".ho-jobs")).toHaveCount(0);
+  await press(mode(page, "Active only"));
+  await page.keyboard.press("Escape");
+  await expect(retry).toBeVisible();
+  offline = false;
+  await press(retry);
+  await expect(bar(page)).toContainText("2 running · 1 queued");
+  expect(calls.filter(([, p]) => p.action || p.changes)).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("Taskbar keeps the bar visible when storage is invalid or a save fails", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const key = "hermes.plugin.hermes-orchestrator.taskbar";
+    localStorage.setItem(key, JSON.stringify("invalid"));
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k, value) {
+      if (k === key)
+        throw new DOMException("Storage full", "QuotaExceededError");
+      return set.call(this, k, value);
+    };
+  });
+  const { errors } = await mount(page, [batch()]);
+  await press(page.locator(".ho-trigger"));
+  await expect(mode(page, "All")).toBeChecked();
+  await press(mode(page, "Hidden"));
+  await expect(page.getByRole("alert")).toContainText("Could not save Taskbar");
+  await expect(mode(page, "All")).toBeChecked();
+  await expect(bar(page)).toContainText("2 running");
+  expect(errors).toEqual([]);
+});
+
 test("Bird changes only the Desktop icon across chats and reloads", async ({
   page,
 }) => {
