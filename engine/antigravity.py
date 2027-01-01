@@ -31,8 +31,8 @@ class _Cancelled(Exception):
 class _Supervisor:
     """Prazo total opcional; só eventos validados renovam o limite de inatividade."""
 
-    def __init__(self, timeout, cancel, progress):
-        self.cancel = cancel
+    def __init__(self, timeout, stopped, progress):
+        self.stopped = stopped
         self.progress = progress
         self.deadline = time.monotonic() + timeout if timeout else float("inf")
         self.stage_deadline = float("inf")
@@ -40,7 +40,7 @@ class _Supervisor:
         self.updates = 0
 
     def remaining(self, *, exited=False):
-        if not exited and self.cancel is not None and self.cancel.is_set():
+        if not exited and self.stopped is not None and self.stopped():
             raise _Cancelled
         remaining = min(self.deadline, self.stage_deadline) - time.monotonic()
         if remaining <= 0:
@@ -405,6 +405,83 @@ def _settings(read_only):
     )
 
 
+def _project_dir(workdir):
+    try:
+        if not isinstance(workdir, str) or not os.path.isabs(workdir):
+            return None
+        cwd = Path(workdir).resolve(strict=True)
+        if (
+            cwd != Path(workdir)
+            or cwd.parent == cwd
+            or cwd == Path.home()
+            or not cwd.is_dir()
+            or not os.access(cwd, os.R_OK | os.X_OK)
+        ):
+            return None
+        return cwd
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _metadata(cwd, slug, supervisor):
+    supervisor.advance("login")
+    path = os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p))
+    candidate = shutil.which("agy", path=path)
+    binary = Path(candidate).resolve(strict=True) if candidate else None
+    if (
+        not binary
+        or cwd in binary.parents
+        or cwd in Path(candidate).parents
+        or Path(candidate).parent.resolve(strict=True).is_relative_to(cwd)
+    ):
+        raise _Rejected(
+            "cli_missing", "CLI oficial agy não encontrada em PATH externo ao projeto."
+        )
+    check = [binary, "login", "--status"]
+    status, _, not_signed_in = _run(check, cwd, supervisor)
+    file_store = status == 1 and not_signed_in
+    if file_store:
+        status, _, _ = _run(check, cwd, supervisor, file_store=True)
+    if status:
+        raise _Rejected("auth", "agy não confirmou uma sessão autenticada.")
+    supervisor.advance("catalog")
+    status, catalog, _ = _run(
+        [binary, "models"], cwd, supervisor, file_store=file_store
+    )
+    if status or not any(row.split()[:1] == [slug] for row in catalog.splitlines()):
+        raise _Rejected("model_unavailable", "agy models não confirmou " + slug + ".")
+    return binary, file_store
+
+
+def preflight(
+    workdir: str,
+    effort: str,
+    deadline: float = float("inf"),
+    stopped: Callable[[], bool] | None = None,
+) -> str | None:
+    """Check CLI metadata only. No prompt or reusable authentication state."""
+    if not isinstance(effort, str) or effort not in NEON_EFFORTS:
+        return "Unsupported Neon effort."
+    try:
+        cwd = _project_dir(workdir)
+        if cwd is None:
+            return "Select an accessible local project directory."
+        supervisor = _Supervisor(15, stopped, None)
+        supervisor.deadline = min(supervisor.deadline, deadline)
+        _metadata(cwd, "gemini-4-neon-" + effort, supervisor)
+    except (_Cancelled, TimeoutError):
+        return "Neon preflight interrupted or timed out."
+    except _Rejected as exc:
+        return {
+            "cli_missing": "Cannot find agy outside the project.",
+            "auth": "Cannot confirm agy login.",
+            "model_unavailable": "Cannot confirm the selected Neon model in agy models.",
+        }.get(exc.args[0], "Cannot verify agy metadata.")
+    except Exception:  # noqa: BLE001 - never expose local paths or CLI diagnostics
+        return "Cannot verify agy metadata."
+    return None
+
+
 def execute(
     *,
     goal: str,
@@ -449,19 +526,8 @@ def execute(
             raise ValueError
     except ValueError:
         return _failure("invalid_goal", "Tarefa vazia, inválida ou maior que 64 KiB.")
-    try:
-        if not isinstance(workdir, str) or not os.path.isabs(workdir):
-            raise ValueError
-        cwd = Path(workdir).resolve(strict=True)
-        if (
-            cwd != Path(workdir)
-            or cwd.parent == cwd
-            or cwd == Path.home()
-            or not cwd.is_dir()
-            or not os.access(cwd, os.R_OK | os.X_OK)
-        ):
-            raise ValueError
-    except (OSError, ValueError, RuntimeError):
+    cwd = _project_dir(workdir)
+    if cwd is None:
         return _failure(
             "invalid_workdir",
             "Informe um diretório de projeto absoluto e acessível, sem links.",
@@ -471,37 +537,11 @@ def execute(
             "invalid_review", "Use project files, not directories or links."
         )
     slug = "gemini-4-neon-" + effort
-    supervisor = _Supervisor(timeout, cancel, progress)
+    supervisor = _Supervisor(
+        timeout, cancel.is_set if cancel is not None else None, progress
+    )
     try:
-        supervisor.advance("login")
-        path = os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p))
-        candidate = shutil.which("agy", path=path)
-        binary = Path(candidate).resolve(strict=True) if candidate else None
-        if (
-            not binary
-            or cwd in binary.parents
-            or cwd in Path(candidate).parents
-            or Path(candidate).parent.resolve(strict=True).is_relative_to(cwd)
-        ):
-            return _failure(
-                "cli_missing",
-                "CLI oficial agy não encontrada em PATH externo ao projeto.",
-            )
-        check = [binary, "login", "--status"]
-        status, _, not_signed_in = _run(check, cwd, supervisor)
-        file_store = status == 1 and not_signed_in
-        if file_store:
-            status, _, _ = _run(check, cwd, supervisor, file_store=True)
-        if status:
-            return _failure("auth", "agy não confirmou uma sessão autenticada.")
-        supervisor.advance("catalog")
-        status, catalog, _ = _run(
-            [binary, "models"], cwd, supervisor, file_store=file_store
-        )
-        if status or not any(row.split()[:1] == [slug] for row in catalog.splitlines()):
-            return _failure(
-                "model_unavailable", "agy models não confirmou " + slug + "."
-            )
+        binary, file_store = _metadata(cwd, slug, supervisor)
         supervisor.advance("init")
         argv = [
             binary,

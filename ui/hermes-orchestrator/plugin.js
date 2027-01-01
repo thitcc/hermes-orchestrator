@@ -60,6 +60,23 @@ const css = `
 .ho-role>span,.ho-role small{grid-column:1/-1;font-size:12px;color:var(--ui-text-secondary);overflow-wrap:anywhere}
 .ho-role small{font-size:11.5px}
 .ho-role button{justify-content:space-between;min-height:36px;border:1px solid var(--ui-stroke-secondary);font-weight:540}
+.ho-trigger .ho-count{position:absolute;right:-1px;top:0;min-width:12px;line-height:13px;font-size:10px;font-weight:680;text-align:center;border-radius:6px;background:var(--ho-surface)}
+.ho-trigger[popover] .ho-count{right:1px}
+.ho-mode{display:flex;align-items:center;justify-content:space-between;margin:4px 5px 7px;font-size:12px;font-weight:600;color:var(--ui-text-secondary)}
+.ho-mode>div{display:flex;gap:2px;padding:2px;background:color-mix(in srgb,currentColor 5%,transparent);border:1px solid var(--ui-stroke-secondary);border-radius:8px}
+.ho-mode button{padding:0 12px;min-height:28px;border-radius:6px}
+.ho-mode button[aria-pressed=true]{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ui-accent) 33%,transparent)}
+.ho-executor{display:grid;align-items:center;grid-template-columns:minmax(0,1fr) auto auto;gap:3px;margin:0 1px 3px}
+.ho-executor button{min-height:38px;padding:5px 7px;font-size:12px;color:var(--ui-text-secondary);justify-content:space-between;background:color-mix(in srgb,currentColor 5%,transparent)}
+.ho-executor svg{width:12px;height:12px}
+.ho-executor span{display:grid;gap:1px;min-width:0;overflow-wrap:anywhere;white-space:normal}
+.ho-executor b{color:var(--ui-text-primary);font-size:13px;font-weight:600;line-height:1.25}
+.ho-executor small{font-size:11.5px;line-height:1.35}
+.ho-executor .ho-dial{min-width:76px}
+.ho-executor .ho-remove{background:none;min-width:32px;justify-content:center}
+.ho-executor .ho-remove:hover{color:var(--ui-status-warning,var(--ui-text-primary))}
+.ho-panel .ho-add{color:var(--ho-ink);font-weight:550;padding:0 7px;gap:6px}
+.ho-note{font-size:12px;line-height:1.4;color:var(--ui-text-secondary);margin:2px 8px 8px;text-wrap:pretty}
 .ho-panel [role=alert]{padding:6px;line-height:1.5;overflow-wrap:anywhere}
 .ho-search{display:flex;align-items:center;gap:8px;margin:8px 4px 6px;padding:0 9px;color:var(--ui-text-secondary);border-radius:8px;border:1px solid var(--ui-stroke-secondary);min-height:36px}
 .ho-search:focus-within{border-color:var(--ui-accent)}
@@ -85,11 +102,14 @@ const css = `
 .ho-taskbar label:has(:checked){color:var(--ho-ink);background:var(--ho-tint);font-weight:625}
 .ho-taskbar label:has(:focus-visible){outline:2px solid var(--ui-accent);outline-offset:-2px}
 .ho-taskbar+div{color:var(--ui-text-secondary);padding:1px 9px 6px;font-size:12px}
-.ho-limit{display:flex;align-items:center;gap:4px;padding:8px 9px;margin:6px 0;border-block:1px solid var(--ui-stroke-secondary)}
+.ho-limit{display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:8px 9px;margin:6px 0;border-block:1px solid var(--ui-stroke-secondary)}
+.ho-limit .ho-note{flex-basis:100%;margin:0}
 .ho-limit div{flex:1}.ho-limit output{width:24px;text-align:center;font-variant-numeric:tabular-nums}
 .ho-limit button{justify-content:center;min-width:30px;background:color-mix(in srgb,currentColor 6%,transparent)}
 @media(pointer:coarse),(max-width:730px){.ho-limit{font-size:12px}.ho-limit button{min-width:44px}}
 @media(pointer:coarse),(max-width:730px){
+.ho-mode button{padding-inline:8px}.ho-note{margin-inline:6px}
+.ho-executor{gap:1px}.ho-executor button{padding-inline:4px}.ho-executor .ho-remove{min-width:44px}
 .ho-taskbar label{min-height:44px;padding-inline:8px}
 .ho-panel select,.ho-panel button,.ho-panel header button,.ho-group,.ho-search{min-height:44px}
 .ho-panel header button{min-width:44px}.ho-role{grid-template-columns:minmax(0,1fr) 80px;font-size:12.5px}
@@ -97,6 +117,7 @@ const css = `
 @media(pointer:coarse){.ho-trigger[popover]{height:44px;min-width:44px}.ho-trigger:not([popover])::after{position:absolute;content:'';inset:-7px -3px}}
 `;
 const paths = {
+  plus: "M4 12h16M12 4v16",
   filter: "M3 5h18l-7 8v5l-4 2v-7Z",
   down: "M5 9l7 7 7-7",
   search: "M16 16l5 5M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0",
@@ -211,7 +232,8 @@ function catalogWithLabels(models, aliases) {
   ]);
   return { models: Object.fromEntries(entries), aliases };
 }
-function ModelPicker({ catalog, current, leader, blocked, choose }) {
+const routeId = (item) => item && `${item.provider}/${item.model}`;
+function ModelPicker({ catalog, current, leader, blocked, choose, exclude }) {
   const [fold, setFold] = useState(new Map());
   const [query, setQuery] = useState("");
   const [favorites] = useState(readFavorites);
@@ -227,7 +249,7 @@ function ModelPicker({ catalog, current, leader, blocked, choose }) {
   const providers = new Map(),
     pinned = new Map();
   for (const [key, item] of Object.entries(catalog.models)) {
-    if (leader && key === "neon") continue;
+    if ((leader && key === "neon") || exclude?.has(routeId(item))) continue;
     const { provider, name } = item;
     if (!providers.has(provider))
       providers.set(provider, { provider, name, rows: [] });
@@ -417,7 +439,13 @@ function locate(root, btn, panel, state, pos) {
   }
   if (!panel?.matches(":popover-open")) return;
   const b = btn.getBoundingClientRect();
-  panel.style.maxHeight = Math.max(innerHeight - 20, 100) + "px";
+  // Long executor lists scroll on the larger side of the trigger. Keep the
+  // count and the native composer reachable, even at the 32-route limit.
+  const room = Math.max(b.top - 22, innerHeight - b.bottom - 17);
+  const heightLimit = panel.querySelector(".ho-executor")
+    ? Math.min(692, Math.floor(room))
+    : innerHeight - 20;
+  panel.style.maxHeight = Math.max(heightLimit, 100) + "px";
   const above = b.top - panel.offsetHeight - 14,
     below = b.bottom + 8;
   const top =
@@ -629,6 +657,7 @@ function Control({ id, bird, taskbar, savePreference }) {
     waiting = useRef(false),
     alive = useRef(true);
   const [state, set] = useState(null),
+    [previous, remember] = useState(null),
     [catalog, setCatalog] = useState(null),
     [open, setOpen] = useState(false),
     [view, setView] = useState(null),
@@ -650,6 +679,11 @@ function Control({ id, bird, taskbar, savePreference }) {
     backTo.current = view.label;
     setView(null);
   }
+  // Another client can replace a row or switch modes while a picker is open.
+  const openPicker = (picker) => setView({ ...picker, version: state.version });
+  useLayoutEffect(() => {
+    if (view && view.version !== state?.version) back();
+  }, [view, state?.version]);
   const read = async (params) => {
     const v = await host.request("plugin.hermes-orchestrator.settings", {
       session_id: id,
@@ -715,6 +749,15 @@ function Control({ id, bird, taskbar, savePreference }) {
     };
   }, [id, open]);
   const lookup = (k) => catalog?.models[catalog.aliases[k] || k];
+  const available = ({ executor, effort }) =>
+    lookup(executor)?.efforts.includes(effort);
+  const distinct = (rows) =>
+    new Set(rows.map(({ executor }) => routeId(lookup(executor))));
+  const validList = (rows) =>
+    rows.length >= 2 &&
+    rows.length <= 32 &&
+    rows.every(available) &&
+    distinct(rows).size === rows.length;
   async function change(changes) {
     if (waiting.current || host.state.busyBySession.get()[id] || !state) return;
     waiting.current = true;
@@ -729,22 +772,27 @@ function Control({ id, bird, taskbar, savePreference }) {
         if (!changes[field]) continue;
         const levels = lookup(changes[field])?.efforts;
         if (!levels?.length) throw Error("Model unavailable. Reopen the menu.");
-        if (!levels.includes(state[dial]))
+        if (!levels.includes(changes[dial] ?? state[dial]))
           changes = {
             ...changes,
             [dial]: levels.includes("high") ? "high" : levels[0],
           };
       }
       const v = { ...state, ...changes };
+      const validExecutors =
+        Array.isArray(v.executors) && v.executors.length
+          ? validList(v.executors)
+          : available(v);
+      if (changes.executors?.length && !validExecutors)
+        throw Error(
+          "Choose distinct, available executors and supported efforts.",
+        );
       if (
         v.enabled &&
         (changes.enabled || changes.lead || changes.lead_effort)
       ) {
         const selected = lookup(v.lead);
-        if (
-          !selected?.efforts.includes(v.lead_effort) ||
-          !lookup(v.executor)?.efforts.includes(v.effort)
-        )
+        if (!selected?.efforts.includes(v.lead_effort) || !validExecutors)
           throw Error("Choose available models and efforts for both roles.");
         const { provider, model } = selected;
         if (!alive.current || host.state.busyBySession.get()[id]) return;
@@ -768,8 +816,15 @@ function Control({ id, bird, taskbar, savePreference }) {
         picked = true;
       }
       const committed = await read({ changes, version: state.version });
-      if (alive.current)
+      if (alive.current) {
+        if (changes.executors)
+          remember(
+            !changes.executors.length && !changes.executor
+              ? { version: committed.version, routes: state.executors }
+              : null,
+          );
         accept({ summary_version: state.summary_version, ...committed });
+      }
     } catch (e) {
       if (!alive.current) return;
       fail(
@@ -857,7 +912,9 @@ function Control({ id, bird, taskbar, savePreference }) {
     const panel = menu.current;
     if (!open || !panel) return;
     if (!view && backTo.current && !blocked) {
-      const target = panel.querySelector(`[aria-label="${backTo.current}"]`);
+      const target = panel.querySelector(
+        `[aria-label="${backTo.current}"],[data-route-focus="${backTo.current}"]`,
+      );
       (target || panel.querySelector("[role=switch]"))?.focus();
       backTo.current = null;
     }
@@ -953,7 +1010,14 @@ function Control({ id, bird, taskbar, savePreference }) {
       ],
     });
   }
-  const pair = `${short(state.lead)} ${caps(state.lead_effort)} → ${short(state.executor)} ${caps(state.effort)}`;
+  const supported = Array.isArray(state.executors),
+    multiple = supported && state.executors.length >= 2,
+    single = { executor: state.executor, effort: state.effort },
+    routes = multiple ? state.executors : [single];
+  const target = multiple
+    ? `${routes.length} executors`
+    : `${short(state.executor)} ${caps(state.effort)}`;
+  const pair = `${short(state.lead)} ${caps(state.lead_effort)} → ${target}`;
   const toggle = (field, label) =>
     h(
       "button",
@@ -976,7 +1040,8 @@ function Control({ id, bird, taskbar, savePreference }) {
     return h(
       "div",
       { className: "ho-role" },
-      h("span", null, name),
+      !(supported && state.enabled && key === "executor") &&
+        h("span", null, name),
       h(
         "button",
         {
@@ -985,7 +1050,7 @@ function Control({ id, bird, taskbar, savePreference }) {
           title,
           disabled: blocked || !catalog,
           onClick: () =>
-            setView({ key, label, title: "Select " + name.toLowerCase() }),
+            openPicker({ key, label, title: "Select " + name.toLowerCase() }),
         },
         h(
           "span",
@@ -1007,7 +1072,7 @@ function Control({ id, bird, taskbar, savePreference }) {
           "aria-label": name + " effort",
           disabled: blocked || !current,
           onClick: () =>
-            setView({
+            openPicker({
               key,
               eff,
               label: name + " effort",
@@ -1027,7 +1092,145 @@ function Control({ id, bird, taskbar, savePreference }) {
         ),
     );
   };
+  const index = view?.index,
+    selection = index != null ? routes[index] : state,
+    selectedModel = view && lookup(selection?.[view.key]),
+    selectedEffort = view && selection?.[view.eff];
+  const used = distinct(routes.filter((_, i) => i !== index));
+  const canAdd =
+    catalog &&
+    routes.every(available) &&
+    routes.length < 32 &&
+    Object.values(catalog.models).some((item) => !used.has(routeId(item)));
+  const openRoute = (index, label, title, eff) =>
+    openPicker({ key: "executor", index, label, title, eff });
+  const add = () =>
+    openRoute(
+      routes.length,
+      multiple ? "Add executor" : "Multiple",
+      "Add executor",
+    );
+  function editRoute(changes) {
+    const next = routes.slice();
+    next[index] = { ...selection, ...changes };
+    change({ executors: next });
+    backTo.current = view.eff ? `effort-${index}` : `model-${index}`;
+    setView(null);
+  }
+  function removeRoute(i) {
+    const next = routes.filter((_, j) => i !== j);
+    if (next.length === 1) {
+      backTo.current = "Single";
+      change({ executors: [], ...next[0] });
+    } else {
+      backTo.current = `model-${Math.min(i, next.length - 1)}`;
+      change({ executors: next });
+    }
+  }
+  function executorRow({ executor, effort }, i) {
+    const item = lookup(executor),
+      name = item
+        ? modelName(executor, item)
+        : catalog
+          ? `Unavailable: ${executor}`
+          : executor,
+      provider = item ? `, ${item.name}` : "",
+      disabled = blocked || !catalog;
+    return h(
+      "div",
+      { className: "ho-executor", key: executor },
+      h(
+        "button",
+        {
+          type: "button",
+          "aria-label": `Change ${name}${provider}`,
+          "data-route-focus": `model-${i}`,
+          title: routeId(item) || executor,
+          disabled,
+          onClick: () => openRoute(i, `model-${i}`, "Select executor"),
+        },
+        h(
+          "span",
+          null,
+          h("b", null, name),
+          item &&
+            h(
+              "small",
+              null,
+              item.name,
+              !item.efforts.includes(effort) &&
+                ` · Unavailable effort: ${caps(effort)}`,
+            ),
+        ),
+        icon("down"),
+      ),
+      h(
+        "button",
+        {
+          type: "button",
+          className: "ho-dial",
+          "aria-label": `${name} effort: ${caps(effort)}${provider}`,
+          "data-route-focus": `effort-${i}`,
+          disabled: disabled || !item,
+          onClick: () =>
+            openRoute(i, `effort-${i}`, "Effort · " + name, "effort"),
+        },
+        caps(effort),
+        icon("down"),
+      ),
+      h(
+        "button",
+        {
+          type: "button",
+          className: "ho-remove",
+          "aria-label": `Remove ${name}${provider}`,
+          disabled:
+            disabled || (routes.length === 2 && !available(routes[1 - i])),
+          onClick: () => removeRoute(i),
+        },
+        icon("close"),
+      ),
+    );
+  }
+  function switchMode(label) {
+    const restore =
+      previous?.version === state.version && validList(previous.routes);
+    if (label === "Multiple" && !restore) return add();
+    backTo.current = label;
+    change({ executors: label === "Single" ? [] : previous.routes });
+  }
+  const mode = (label, active, disabled) =>
+    h(
+      "button",
+      {
+        type: "button",
+        "aria-label": label,
+        "aria-pressed": active,
+        disabled: blocked || (!active && disabled),
+        onClick: active ? undefined : () => switchMode(label),
+      },
+      label,
+    );
+  const execution =
+    supported &&
+    (state.enabled || multiple) &&
+    h(
+      "div",
+      { className: "ho-mode" },
+      "Executors",
+      h(
+        "div",
+        { role: "group", "aria-label": "Execution mode" },
+        mode(
+          "Single",
+          !multiple,
+          !catalog || (state.enabled && !available(single)),
+        ),
+        mode("Multiple", multiple, !canAdd),
+      ),
+    );
   const limit = state.hermes_children,
+    limitsAvailable = limit > 0,
     count = Math.min(state.children ?? limit, limit);
   const step = (label, delta, icon) =>
     h(
@@ -1035,7 +1238,10 @@ function Control({ id, bird, taskbar, savePreference }) {
       {
         type: "button",
         "aria-label": label,
-        disabled: blocked || (delta < 0 ? count <= 1 : count >= limit),
+        disabled:
+          blocked ||
+          !limitsAvailable ||
+          (delta < 0 ? count <= 1 : count >= limit),
         onClick: () =>
           change({ children: count + delta === limit ? null : count + delta }),
       },
@@ -1051,13 +1257,16 @@ function Control({ id, bird, taskbar, savePreference }) {
       h(
         "small",
         null,
-        state.children == null
-          ? "Hermes default"
-          : state.children > limit
-            ? `${state.children} limited to ${limit}`
-            : `Hermes limit: ${limit}`,
+        !limitsAvailable
+          ? "Limits unavailable"
+          : state.children == null
+            ? "Hermes default"
+            : state.children > limit
+              ? `${state.children} limited to ${limit}`
+              : `Hermes limit: ${limit}`,
       ),
-      state.children >= limit &&
+      limitsAvailable &&
+        state.children >= limit &&
         h(
           "button",
           {
@@ -1069,8 +1278,22 @@ function Control({ id, bird, taskbar, savePreference }) {
         ),
     ),
     step("Decrease", -1, "−"),
-    h("output", { "aria-label": "Maximum parallel executors" }, count),
+    h(
+      "output",
+      { "aria-label": "Maximum parallel executors" },
+      limitsAvailable ? count : "—",
+    ),
     step("Increase", 1, "+"),
+    multiple &&
+      h(
+        "span",
+        { className: "ho-note" },
+        !limitsAvailable
+          ? "No new tasks can start."
+          : count < routes.length
+            ? `Up to ${count} at a time · ${routes.length - count} queued at start`
+            : `${routes.length} executors can run together`,
+      ),
   );
   return h(
     "div",
@@ -1111,7 +1334,15 @@ function Control({ id, bird, taskbar, savePreference }) {
         onKeyDown: nudge,
       },
       triggerIcon(bird),
-      floating && state.text && h("span", null, pair),
+      floating && state.text
+        ? h("span", null, pair)
+        : state.enabled &&
+            multiple &&
+            h(
+              "span",
+              { className: "ho-count", "aria-hidden": true },
+              routes.length,
+            ),
     ),
     h(
       "div",
@@ -1151,8 +1382,8 @@ function Control({ id, bird, taskbar, savePreference }) {
         ? h(
             "div",
             { className: "ho-rows ho-levels", onKeyDown: navigate },
-            lookup(state[view.key])?.efforts.map((level, i, levels) => {
-              const selected = state[view.eff] === level;
+            selectedModel?.efforts.map((level, i, levels) => {
+              const selected = selectedEffort === level;
               return h(
                 "button",
                 {
@@ -1160,9 +1391,11 @@ function Control({ id, bird, taskbar, savePreference }) {
                   type: "button",
                   disabled: blocked,
                   autoFocus:
-                    selected || (!i && !levels.includes(state[view.eff])),
+                    selected || (!i && !levels.includes(selectedEffort)),
                   "aria-pressed": selected,
                   onClick: () => {
+                    if (!selected && index != null)
+                      return editRoute({ effort: level });
                     if (!selected) change({ [view.eff]: level });
                     back();
                   },
@@ -1175,19 +1408,34 @@ function Control({ id, bird, taskbar, savePreference }) {
         : view && catalog
           ? h(ModelPicker, {
               catalog,
-              current: lookup(state[view.key]),
+              exclude: index != null ? used : undefined,
+              current: selectedModel,
               leader: view.key === "lead",
               blocked,
               choose: (key) => {
-                if (catalog.models[key] !== lookup(state[view.key]))
-                  change({ [view.key]: key });
+                if (catalog.models[key] === selectedModel) return back();
+                if (index != null) {
+                  const { efforts } = catalog.models[key];
+                  const effort = efforts.includes(selection?.effort)
+                    ? selection.effort
+                    : efforts.includes("high")
+                      ? "high"
+                      : efforts[0];
+                  return editRoute({ executor: key, effort });
+                }
+                change({ [view.key]: key });
                 back();
               },
             })
           : h(
               "div",
               null,
-              toggle("enabled", "Enable for this chat"),
+              toggle(
+                "enabled",
+                !state.enabled && multiple
+                  ? `Enable for this chat · ${target}`
+                  : "Enable for this chat",
+              ),
               !state.enabled &&
                 h(
                   "div",
@@ -1198,7 +1446,28 @@ function Control({ id, bird, taskbar, savePreference }) {
                 "div",
                 { className: "ho-settings" },
                 role("Leader", "lead", "lead_effort"),
-                role("Executor", "executor", "effort"),
+                execution,
+                !multiple && role("Executor", "executor", "effort"),
+                multiple && routes.map(executorRow),
+                multiple &&
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      className: "ho-add",
+                      "aria-label": "Add executor",
+                      disabled: blocked || !canAdd,
+                      onClick: add,
+                    },
+                    icon("plus"),
+                    "Add executor",
+                  ),
+                multiple &&
+                  h(
+                    "div",
+                    { className: "ho-note" },
+                    "Each executor gets the same read-only task. Each run counts toward usage.",
+                  ),
               ),
               state.enabled && limitField,
               state.enabled && toggle("floating", "Floating control"),
@@ -1616,10 +1885,10 @@ function SessionView({ id, scope, data }) {
     resultText(data) && h("div", null, resultText(data)),
   );
 }
-function Detail({ id, job, task, age, refresh, scope }) {
+function Detail({ id, job, task, age, refresh, scope, identity }) {
   const [tab, select] = useState("");
   const queued = task.state === "queued",
-    external = job.executor === "neon",
+    external = (task.route?.executor ?? job.executor) === "neon",
     active = moving(task);
   const { data, isError } = useQuery(
     {
@@ -1709,6 +1978,7 @@ function Detail({ id, job, task, age, refresh, scope }) {
   return h(
     "div",
     { className: "ho-detail", ref: area },
+    identity && h("div", null, identity),
     h(
       "div",
       { className: "ho-tools" },
@@ -1748,7 +2018,13 @@ function TaskList({ job, age, ...props }) {
           { className: "ho-pair" },
           h("span", null, label(route.lead, route.lead_effort)),
           " → ",
-          h("span", null, label(route.executor, route.effort)),
+          h(
+            "span",
+            null,
+            route.executor === "Multiple" && !route.effort
+              ? `${job.total} executors`
+              : label(route.executor, route.effort),
+          ),
         ),
       h(
         "div",
@@ -1834,6 +2110,9 @@ function TaskList({ job, age, ...props }) {
       ),
     (issues && attention.length ? attention : job.items).map((t) => {
       const expanded = selected === t.index;
+      const source = t.route && `${t.route.provider} · ${caps(t.route.effort)}`;
+      const model = t.route?.model || t.title;
+      const title = source ? `${model} · ${source}` : t.title;
       const status =
         t.state === "running"
           ? t.stage || "Running"
@@ -1860,13 +2139,14 @@ function TaskList({ job, age, ...props }) {
             "data-state": t.state,
             "aria-expanded": expanded,
             onClick: () => select(expanded ? null : t.index),
-            "aria-label": `${t.title} · ${status}`,
+            "aria-label": `${title} · ${status}`,
           },
           marker(t.state),
           h(
             "span",
-            { title: t.title },
+            { title },
             t.title,
+            source && h("small", null, source),
             !["queued", "completed"].includes(t.state) &&
               h("small", null, status),
           ),
@@ -1883,7 +2163,14 @@ function TaskList({ job, age, ...props }) {
           ),
           arrow(expanded),
         ),
-        expanded && h(Detail, { ...props, task: t, job, age }),
+        expanded &&
+          h(Detail, {
+            ...props,
+            task: t,
+            job,
+            age,
+            identity: source && title,
+          }),
       );
     }),
   );

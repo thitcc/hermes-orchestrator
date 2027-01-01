@@ -49,6 +49,7 @@ Para reproduzir uma execução, use o commit informado no resumo do job `resolve
 2. Aguarde duas respostas `running` com o mesmo ID. Desconecte o cliente, libere as tarefas e confira três execuções, ordem de entrada e uma única resposta final na conversa correta. Não habilite injeção de mensagens. Repita cancelando antes de liberar a fila. Teste também a recusa de uma ferramenta de escrita em lote nativo.
 3. Em um projeto descartável, teste Neon em revisão e em edição. Confira os arquivos antes e depois e valide uma execução acima do prazo da ferramenta. Distinguir uma CLI de teste de uma tarefa com inferência real. Exercite também a falta de permissão, saída inválida e inatividade.
 4. Abra preferências de 0.1.4 com a nova versão, confirme visibilidade e limite herdado, depois reverta e retorne. Uma rota sem representação antiga não pode ativar outro provedor. Um recibo incerto não deve relançar o trabalho.
+5. Em `Multiple`, envie um único objetivo. `ci/gateway.py` configura sete modelos locais de teste, seis vagas, uma leitura nativa e uma reconexão. Verifique que cada modelo recebe o mesmo objetivo, sem as respostas dos vizinhos, e que os resultados voltam na ordem das rotas. A inferência é simulada. Em `tests/test_dispatch.py`, confira também a recusa antes do envio, uma falha parcial do Neon e uma nova execução em outro turno.
 
 ## Regressões da 0.4.2
 

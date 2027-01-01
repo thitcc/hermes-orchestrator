@@ -160,6 +160,8 @@ class Batch:
     results: list
     writer: str = ""
     route: dict = field(default_factory=dict)
+    # Ordered pins stay in memory, including for workers cancelled before start.
+    assignments: tuple = ()
     goals: tuple = ()
     titles: tuple = ()
     prefix: str = ""
@@ -182,6 +184,8 @@ class Batch:
 
     def __post_init__(self):
         self.items = [Item(self.started) for _ in self.results]
+        for item, pin in zip(self.items, self.assignments, strict=False):
+            item.identity["route"] = pin
 
     def summary(self, now):
         states = Counter(item.state for item in self.items)
@@ -278,6 +282,21 @@ class Supervisor:
     def purge(self):
         return archive.retention(self.path, purge=True)
 
+    @staticmethod
+    def _request(con, chat, scope, token):
+        # Persist only a digest, never raw turn IDs, paths, goals or settings.
+        key = sha256(repr((chat, scope, token)).encode()).hexdigest()
+        prior = con.execute(
+            "SELECT id FROM requests JOIN receipts USING(id) WHERE request_key=? AND chat=?",
+            (key, chat),
+        ).fetchone()
+        return key, prior
+
+    def recorded(self, chat, scope, token):
+        with closing(sqlite3.connect(self.path)) as con:
+            _, prior = self._request(con, chat, scope, token)
+            return prior is not None
+
     def submit(
         self,
         chat,
@@ -288,17 +307,25 @@ class Supervisor:
         writer="",
         *,
         route=None,
+        assignments=(),
         goals=(),
         titles=(),
         prefix="",
         scope=None,
-        allow_new=True,
+        refusal=None,
+        charge=None,
         principal=(),
     ):
         with self.lock, closing(sqlite3.connect(self.path)) as con, con:
-            if self.closed or not 1 <= count <= 32:
+            if (
+                self.closed
+                or not 1 <= count <= 32
+                or (assignments and len(assignments) != count)
+            ):
                 raise ValueError("invalid admission")
-            con.execute("BEGIN IMMEDIATE")
+            # Acquire the commit lock before charging. In rollback-journal
+            # mode an IMMEDIATE writer can still lose COMMIT to a reader.
+            con.execute("BEGIN EXCLUSIVE")
             row = con.execute(
                 "SELECT id,state FROM receipts WHERE chat=? AND token=?", (chat, token)
             ).fetchone()
@@ -307,20 +334,15 @@ class Supervisor:
                     return row[0]
             else:
                 # The scoped key protects retries even after later requests.
-                # Never persist raw turn IDs, goals, paths or settings here.
-                key = sha256(repr((chat, scope, token)).encode()).hexdigest()
-                prior = con.execute(
-                    "SELECT id FROM requests JOIN receipts USING(id) WHERE request_key=? AND chat=?",
-                    (key, chat),
-                ).fetchone()
+                key, prior = self._request(con, chat, scope, token)
                 if prior:
                     return prior[0], "duplicate"
                 if row and writer and row[1] == "started":
                     return row[0], "pending"
             # Only new work needs a positive limit and permission to spawn.
             # Resolve existing receipts first, even during a policy outage.
-            if not allow_new:
-                return None, "refused"
+            if refusal:
+                return None, refusal
             if limit < 1:
                 raise ValueError("invalid admission")
             self._expire()
@@ -350,6 +372,11 @@ class Supervisor:
             con.execute(
                 "INSERT INTO receipts VALUES(?,?,?,?)", (chat, token, jid, "started")
             )
+            # Charge last, under the same lock and write transaction as the
+            # receipt. A refusal must also undo any prior receipt rotation.
+            if charge is not None and (reason := charge()):
+                con.rollback()
+                return None, reason
             con.commit()  # A crash after this point must never cause a replay.
             self.lookups.pop(chat, None)
             self.jobs[jid] = Batch(
@@ -361,6 +388,7 @@ class Supervisor:
                 epoch=epoch,
                 save_failed=save_failed,
                 route=dict(route or {}),
+                assignments=assignments,
                 goals=goals,
                 titles=titles,
                 prefix=prefix,
@@ -420,7 +448,7 @@ class Supervisor:
                     return
                 if stage == "native_identity":
                     sub, sid = updates
-                    item.identity = {"subagent_id": sub, "child_session_id": sid}
+                    item.identity.update(subagent_id=sub, child_session_id=sid)
                     item.record("Hermes session started")
                 elif stage in _STAGES and type(updates) is int:
                     item.record(
@@ -527,9 +555,15 @@ class Supervisor:
                 info.update(origin="reused", age_ms=_ms(time.monotonic() - b.finished))
                 if self.jobs.get(jid) is b:
                     self.lookups[chat] = jid
+            results = b.results
+            if b.assignments:
+                results = [
+                    dict(result, route=pin, executor=pin["executor"])
+                    for result, pin in zip(results, b.assignments, strict=True)
+                ]
             return dict(
                 info,
-                results=b.results,
+                results=results,
                 ok=not b.stop.is_set() and all(x.get("ok") for x in b.results),
             )
 
@@ -579,12 +613,17 @@ class Supervisor:
                 return {"error": "Unknown task."}
             result = b.results[index] or {}
             events = [event.copy() for event in b.items[index].events]
-            identity = b.items[index].identity
+            identity = b.items[index].identity.copy()
             goal = b.goals[index] if b.goals else ""
+            prefix = (
+                b.prefix
+                if not b.assignments or b.assignments[index]["executor"] == "neon"
+                else ""
+            )
         # Keep redaction out of the scheduler's critical section.
         return dict(
             goal=goal,
-            prompt=b.prefix + goal,
+            prompt=prefix + goal,
             output=public_text(result.get("output")) if result.get("ok") else "",
             error=public_text(result.get("error") or result.get("warning")),
             events=events,

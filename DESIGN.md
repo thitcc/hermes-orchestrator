@@ -28,7 +28,23 @@ spacing:
   medium: 10px
   large: 12px
   icon: 16px
+  executor: 38px
+  effort: 76px
 components:
+  executor-row:
+    height: "{spacing.executor}"
+    typography: "{typography.body}"
+    textColor: "{colors.primary}"
+    rounded: "{rounded.field}"
+  executor-effort:
+    width: "{spacing.effort}"
+    textColor: "{colors.secondary}"
+    typography: "{typography.label}"
+  execution-mode:
+    rounded: "{rounded.button}"
+    textColor: "{colors.accent}"
+    backgroundColor: "{colors.tint}"
+    height: 28px
   trigger-icon:
     size: "{spacing.icon}"
     textColor: "{colors.secondary}"
@@ -105,7 +121,7 @@ O Desktop fornece `--ui-bg-elevated`, `--ui-text-primary`, `--ui-text-secondary`
 
 ## Typography
 
-Herdar a família do Hermes. Texto da dupla a 12 px, menu a 13 px e título a 14 px. Exibir o esforço ao lado de cada modelo somente no resumo flutuante.
+Herdar a família do Hermes. Texto do resumo a 12 px, menu a 13 px e título a 14 px. Em `Multiple`, usar 13 px para o modelo, 11,5 px para o provedor e 12 px para o esforço.
 
 ## Layout
 
@@ -136,6 +152,16 @@ Manter provedor, modelo e esforço visíveis para cada papel. Agrupar o catálog
 **Maximum parallel executors** combina o indicador `Hermes default` e um contador entre − e +. Mostrar o teto atual quando herdado, nunca um valor fixo. Oferecer números positivos até esse teto e manter a opção de voltar a herdar. Estados de referência: Desktop com Astra High → Neon High e limite herdado; toque com um modelo local → Neon e limite explícito.
 
 No modo somente comandos, `/orch hide` oculta o botão fixo ou flutuante e fecha o menu sem deixar espaço reservado. Modelo e esforço nativos continuam independentes. `/orch show` restaura o controle da conversa. Visibilidade não altera a dupla nem liga ou desliga a orquestração.
+
+### Execução por conversa · rodada 8
+
+Entre `Leader` e o limite de paralelismo, mostrar `Executors` com `Single` (padrão) e `Multiple`. Em versões anteriores do backend, manter o controle de executor único. Ao ativar `Multiple` pela primeira vez, pedir a segunda rota; cancelar a escolha não altera o modo. Cada linha reserva espaço para modelo e provedor, seletor de esforço e remoção. Os campos têm altura mínima de 38 px e o esforço tem largura mínima de 76 px. No toque, garantir alvos de pelo menos 44 px.
+
+Aceitar de 2 a 32 rotas, sem repetir o mesmo provedor e modelo com outro esforço. Mostrar `Add executor`, o aviso sobre leitura e consumo por execução e a fila inicial prevista. Se restar uma só rota, voltar a `Single` com esse modelo e esforço. O número no ícone e no resumo flutuante indica quantos executores foram selecionados, não quantas tarefas estão ativas.
+
+Se outra janela alterar a configuração da conversa, fechar os seletores de modelo e esforço abertos na versão anterior, tanto em `Single` quanto em `Multiple`. Sem acesso ao limite do Hermes, mostrar `Limits unavailable` e um travessão no contador, desabilitar os ajustes e ocultar a opção de restaurar o padrão. Em `Multiple`, substituir a previsão de fila por `No new tasks can start.`
+
+Na barra, identificar cada resultado pelo modelo, provedor e esforço da execução original. O título pode ser abreviado, mas a dica, o nome acessível e o detalhe expandido devem incluir o ID completo do modelo. Quebrar IDs longos em várias linhas no detalhe. Preservar a ordem da seleção mesmo quando as tarefas terminam fora de ordem. Apresentar falhas por linha, sem preencher a resposta ausente com a de outro modelo. A síntese do líder fica na conversa, separada das respostas. Não criar uma segunda barra nem duplicar respostas no armazenamento de resumos.
 
 ### Visibilidade da barra · rodada 7
 

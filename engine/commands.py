@@ -8,8 +8,10 @@ from gateway.session_context import bound_session_key
 from . import routes
 
 HELP = """/orch status · /orch on · /orch off
-/orch <lead> <effort> <executor> <effort> — select and enable
+/orch <lead> <effort> <executor> <effort> — select Single and enable
 /orch astra high neon high
+/orch multiple <lead> <effort> <executor> <effort> <executor> <effort> ...
+Enable Multiple with 2–32 distinct executors. Read-only; each route incurs usage.
 /orch hide · /orch show — Desktop control only
 /orch models [query] [page] — provider/model or astra, opus, qwen; neon executor only.
 /orch children <number|default> · /orch jobs · /orch cancel <id>
@@ -65,8 +67,13 @@ def _route_note(sid, value, options):
             options = _catalog()
         except routes.RouteError:
             return "\nRoutes unverified. Retry /orch models."
-    for role, dial in routes.ROLES:
-        if not routes.resolve(value[role], value[dial], options):
+    if not routes.resolve(value["lead"], value["lead_effort"], options):
+        return (
+            "\nDelegation paused. Unavailable lead model or effort. Check /orch models."
+        )
+    for i, worker in enumerate(value["executors"] or [value], 1):
+        if not routes.resolve(worker["executor"], worker["effort"], options):
+            role = f"executor {i}" if value["executors"] else "executor"
             return f"\nDelegation paused. Unavailable {role} model or effort. Check /orch models."
     matched = None
     details = []
@@ -79,10 +86,32 @@ def _route_note(sid, value, options):
     return f"\n{why}.{actual} Select {label(value['lead'])} {effort_label(value['lead_effort'])} manually in Hermes for this chat."
 
 
+def _selection(choice, effort):
+    text = f"{label(choice)} {effort_label(effort)}"
+    pin = routes.MODELS.get(choice)
+    return f"{text} ({'/'.join(pin)})" if pin else text
+
+
 def describe(sid, value, options=None):
-    pair = " → ".join(
-        f"{label(value[m])} {effort_label(value[e])}" for m, e in routes.ROLES
-    )
+    workers = value["executors"]
+    if workers:
+        mode = f"Multiple ({len(workers)}) · Read-only · Usage per route"
+        lines = [f"Lead: {_selection(value['lead'], value['lead_effort'])}"]
+        lines.extend(
+            f"{i}. {_selection(w['executor'], w['effort'])}"
+            for i, w in enumerate(workers, 1)
+        )
+    else:
+        mode = "Single"
+        lines = [
+            " → ".join(
+                f"{label(value[m])} {effort_label(value[e])}" for m, e in routes.ROLES
+            ),
+            " → ".join(
+                "/".join(routes.MODELS[v]) if routes.MODELS.get(v) else v
+                for v in (value["lead"], value["executor"])
+            ),
+        ]
     if not value["hermes_children"]:
         limit = "unavailable (check Hermes configuration)"
     elif value["children"] is None:
@@ -92,11 +121,15 @@ def describe(sid, value, options=None):
     if value["children"] and value["effective_children"] != value["children"]:
         limit += f" (requested {value['children']})"
     note = _route_note(sid, value, options) if value["enabled"] else ""
-    pins = [
-        "/".join(routes.MODELS[v]) if routes.MODELS.get(v) else v
-        for v in (value["lead"], value["executor"])
-    ]
-    return f"Orchestrator {'ON' if value['enabled'] else 'OFF'} · {pair} · Desktop {'hidden' if value['hidden'] else 'visible'}\n{' → '.join(pins)}\nMax concurrent children: {limit}{note}"
+    state = "ON" if value["enabled"] else "OFF"
+    desktop = "hidden" if value["hidden"] else "visible"
+    return "\n".join(
+        [
+            f"Orchestrator {state} · {mode} · Desktop {desktop}",
+            *lines,
+            f"Max concurrent children: {limit}{note}",
+        ]
+    )
 
 
 def _catalog():
@@ -138,12 +171,12 @@ def parse(raw):
     if (
         not isinstance(raw, str)
         or not raw.isprintable()
-        or len(raw) > 1400
-        or "\n" in raw
-        or "\r" in raw
+        or len(raw) > 33 * 700  # One lead and up to 32 full provider/model pins.
     ):
         raise ValueError
     tokens = [x if "/" in x else x.lower() for x in raw.split()]
+    if len(raw) > 1400 and tokens[:1] != ["multiple"]:
+        raise ValueError
     match tokens:
         case ["children", "default"]:
             return {"children": None}
@@ -161,6 +194,18 @@ def parse(raw):
             return {"enabled": True}
         case ["off"]:
             return {"enabled": False}
+        case ["multiple", lead, lead_effort, *pairs]:
+            if len(pairs) < 4 or len(pairs) % 2:
+                raise ValueError
+            changes = {
+                "enabled": True,
+                "lead": lead,
+                "lead_effort": lead_effort,
+                "executors": [
+                    {"executor": model, "effort": level}
+                    for model, level in zip(pairs[::2], pairs[1::2], strict=True)
+                ],
+            }
         case [lead, lead_effort, executor, effort]:
             changes = {
                 "enabled": True,
@@ -168,11 +213,12 @@ def parse(raw):
                 "lead_effort": lead_effort,
                 "executor": executor,
                 "effort": effort,
+                "executors": [],
             }
-            routes.validate(routes.DEFAULT | changes)
-            return changes
         case _:
             raise ValueError
+    validated = routes.validate(routes.DEFAULT | changes)
+    return {k: validated[k] for k in changes}
 
 
 def idle_chat(sid, key):
@@ -228,6 +274,12 @@ def job_line(job):
     if job.get("save_failed"):
         parts.append("summary not saved")
     return " · ".join(parts)
+
+
+def notify_settings(ctx, sid, saved):
+    # A disconnected viewer does not undo the committed change.
+    with suppress(Exception):
+        ctx.emit_to_session(sid, "changed", {"version": saved["version"]})
 
 
 def register(ctx, db, current, pool=None):
@@ -286,15 +338,13 @@ def register(ctx, db, current, pool=None):
             return "Settings unavailable. Check /orch status."
         except (LookupError, RuntimeError, ImportError, AttributeError, TypeError):
             return "Cannot verify this chat. Check /orch status."
-        # A disconnected viewer does not undo the committed change.
-        with suppress(Exception):
-            ctx.emit_to_session(sid, "changed", {"version": saved["version"]})
+        notify_settings(ctx, sid, saved)
         return describe(sid, saved, options)
 
     ctx.register_command(
         "orch",
         orch,
         description="Control orchestration for this chat",
-        args_hint="[status|on|off|models|children|jobs|cancel|clear|hide|show|help|lead effort executor effort]",
+        args_hint="[status|on|off|models|multiple|children|jobs|cancel|clear|hide|show|help|lead effort executor effort]",
         argument_mode="text",
     )

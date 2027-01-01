@@ -179,6 +179,23 @@ test("real ChatBar", async ({ page }, info) => {
   await expect(panel.getByLabel("Maximum parallel executors")).toHaveText("9");
   await press(button("Increase"));
   await expect(panel.getByText("Hermes default")).toBeVisible();
+  await press(button("Multiple"));
+  await expect(search).toBeFocused();
+  await press(
+    panel.getByRole("group", { name: "Favorites" }).getByText("Qwen4-Demo"),
+  );
+  await expect(btn).toHaveText("2");
+  await press(button("Add executor"));
+  await search.fill("Claude Code");
+  await search.press("Enter");
+  await expect(btn).toHaveText("3");
+  await expect(panel.getByText("3 executors can run together")).toBeVisible();
+  await expect(panel).toBeInViewport({ ratio: 1 });
+  expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+  await press(button("Single"));
+  await expect(button("Executor effort")).toHaveText("High");
   expect(picks).toHaveLength(1);
   expect(await native.allTextContents()).toEqual(original);
   await page.getByRole("switch", { name: "Floating control" }).click();

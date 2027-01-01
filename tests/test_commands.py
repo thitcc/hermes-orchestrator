@@ -81,6 +81,88 @@ def test_route_commands(chat, idle):
     assert "ON" in call("on") and len(events) == 4
 
 
+def test_multiple_command_and_status_preserve_the_single_default(
+    chat, idle, monkeypatch
+):
+    call, db, events = chat
+    monkeypatch.setattr(routes, "ceiling", lambda: 3)
+    assert "/orch multiple" in call("help")
+    call("children 2")
+    call("hide")
+    call("opus high neon medium")
+    command = "MULTIPLE opus HIGH astra Low custom:studio/Qwen4-Demo NONE"
+    reply = call(command)
+    assert reply == call("status") == call(command)
+    assert "ON" in reply and "Multiple" in reply and "hidden" in reply
+    assert "read-only" in reply.lower() and "usage" in reply.lower()
+    assert "Opus High" in reply and "Astra Low" in reply and "Neon" not in reply
+    assert "custom:studio/Qwen4-Demo Off" in reply and "children: 2" in reply
+    for alias in ("astra", "opus"):
+        assert "/".join(routes.MODELS[alias]) in reply
+    saved = routes.read(db, "local-a")
+    assert saved["executor"] == "neon" and saved["effort"] == "medium"
+    assert saved["executors"] == [
+        {"executor": "astra", "effort": "low"},
+        {"executor": "custom:studio/Qwen4-Demo", "effort": "none"},
+    ]
+    assert "OFF" in call("off") and "Multiple" in call("status")
+    assert reply == call("on")
+    assert "Single" in call("opus high neon medium")
+    single = routes.read(db, "local-a")
+    assert single["executors"] == [] and single["hidden"] and single["children"] == 2
+    assert len(events) == single["version"] == 7
+
+
+def test_multiple_status_checks_only_active_routes(chat, idle, monkeypatch):
+    call, db, events = chat
+    inventory = routes.providers()
+    monkeypatch.setattr(routes, "providers", lambda: inventory)
+    call("astra high opus medium")
+    inventory.pop(1)  # The inactive Single default disappears.
+    command = "multiple astra high neon xhigh custom:studio/Qwen4-Demo low"
+    ready = call(command)
+    assert "Multiple" in ready and "paused" not in ready
+    assert "Neon XHigh" in ready and "antigravity/gemini-4-neon" in ready
+    inventory.pop()  # The second active executor disappears.
+    stale = call("status")
+    assert "paused" in stale and "executor 2" in stale and "/orch models" in stale
+    assert "manually" not in stale
+    assert "OFF" in call("off")
+    assert "No changes" in call("on")
+    assert not routes.read(db, "local-a")["enabled"] and len(events) == 3
+    assert "ON" in call("multiple astra high neon xhigh astra low")
+
+
+def test_multiple_accepts_32_long_pins_and_rejects_invalid_changes(
+    chat, idle, monkeypatch
+):
+    call, db, events = chat
+    rows = routes.providers()
+    names = ["Model-" + "x" * 50 + str(i) for i in range(33)]
+    rows.append({"slug": "custom:studio2", "models": names})
+    monkeypatch.setattr(routes, "providers", lambda: rows)
+    pins = [f"custom:studio2/{name} low" for name in names]
+    command = "multiple astra high " + " ".join(pins[:32])
+    assert "Multiple (32)" in call(command)
+    saved = routes.read(db, "local-a")
+    assert len(saved["executors"]) == 32
+    for invalid in (
+        command + " " + pins[-1],
+        "multiple astra high",
+        "multiple astra high neon low",
+        "multiple astra high neon low opus",
+        "multiple neon high astra low opus high",
+        "multiple astra high neon high astra none",
+        "multiple astra high astra low openai-codex/gpt-6.3-astra high",
+        "multiple astra high neon low missing/model high",
+        "multiple astra high neon low opus high\noff",
+    ):
+        assert "No changes" in call(invalid)
+    idle._handle = lambda ref: NS(execution_state="running")
+    assert "busy" in call("multiple astra high neon high opus low")
+    assert len(events) == 1 and routes.read(db, "local-a") == saved
+
+
 def test_never_infer_or_accept_overrides(chat, idle):
     call, db, events = chat
     for invalid in (

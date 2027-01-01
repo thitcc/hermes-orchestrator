@@ -14,6 +14,7 @@ MODELS = {
     "qwen": None,
     "neon": ("antigravity", "gemini-4-neon"),
 }
+ALIASES = {"/".join(MODELS[name]): name for name in ("astra", "opus")}
 LEGACY_EFFORTS = ("low", "medium", "high")
 NEON_EFFORTS = (*LEGACY_EFFORTS, "xhigh")
 NATIVE_EFFORTS = ("none", *VALID_REASONING_EFFORTS)
@@ -243,30 +244,43 @@ def snapshot(v, ver, hidden, children, cap=None):
     )
 
 
+def _choice(role, choice, effort):
+    if (
+        not isinstance(choice, str)
+        or (
+            choice not in MODELS
+            and ("/" not in choice or len(choice) > 640 or not choice.isprintable())
+        )
+        or (role == "lead" and choice == "neon")
+    ):
+        raise RouteError(
+            f"Unsupported {role} model. See /orch models (neon is executor only)."
+        )
+    allowed = NEON_EFFORTS if choice == "neon" else ("default", *NATIVE_EFFORTS)
+    if effort not in allowed:
+        raise RouteError(f"Unsupported {role} effort. Use a level from /orch models.")
+    return ALIASES.get(choice, choice)
+
+
 def validate(v):
-    if not isinstance(v, dict) or set(v) != set(DEFAULT):
+    if not isinstance(v, dict) or set(v) - {"executors"} != set(DEFAULT):
         raise ValueError("unknown field")
+    executors = v.get("executors", [])
+    if not isinstance(executors, list) or (executors and not 2 <= len(executors) <= 32):
+        raise RouteError("Multiple requires 2–32 executors. See /orch help.")
+    v = dict(v, executors=[])
+    for entry in executors:
+        if not isinstance(entry, dict) or set(entry) != {"executor", "effort"}:
+            raise RouteError(
+                "Specify a model and effort for each executor. See /orch help."
+            )
+        choice = _choice("executor", entry["executor"], entry["effort"])
+        v["executors"].append(dict(entry, executor=choice))
     for k in ("enabled", "text", "floating"):
         if type(v[k]) is not bool:
             raise ValueError(k)
     for role, dial in ROLES:
-        choice = v[role]
-        if (
-            not isinstance(choice, str)
-            or (
-                choice not in MODELS
-                and ("/" not in choice or len(choice) > 640 or not choice.isprintable())
-            )
-            or (role == "lead" and choice == "neon")
-        ):
-            raise RouteError(
-                f"Unsupported {role} model. See /orch models (neon is executor only)."
-            )
-        allowed = NEON_EFFORTS if choice == "neon" else ("default", *NATIVE_EFFORTS)
-        if v[dial] not in allowed:
-            raise RouteError(
-                f"Unsupported {role} effort. Use a level from /orch models."
-            )
+        v[role] = _choice(role, v[role], v[dial])
     p = v["pos"]
     if p is not None and not (
         isinstance(p, list)
@@ -290,16 +304,37 @@ def load(con, sid):
     con.execute(
         "CREATE TABLE IF NOT EXISTS policy(id TEXT PRIMARY KEY, ver INTEGER, prefs TEXT, children INTEGER)"
     )
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS multiple_executors(id TEXT PRIMARY KEY, ver INTEGER NOT NULL, prefs TEXT NOT NULL)"
+    )
     row = con.execute(
-        "SELECT p.ver,coalesce(x.prefs,p.prefs),h.id,x.children FROM preferences p LEFT JOIN hidden_controls h ON h.id=p.id LEFT JOIN policy x ON p.id=x.id AND p.ver=x.ver WHERE p.id=?",
+        """SELECT p.ver,coalesce(x.prefs,p.prefs),h.id,x.children,m.prefs
+           FROM preferences p LEFT JOIN hidden_controls h ON h.id=p.id
+           LEFT JOIN policy x ON p.id=x.id AND p.ver=x.ver
+           LEFT JOIN multiple_executors m ON x.id=m.id AND x.ver=m.ver
+           WHERE p.id=?""",
         (sid,),
     ).fetchone()
     if not row:
-        return 0, DEFAULT.copy(), False, None
-    prefs = validate(json.loads(row[1]))
+        return 0, dict(DEFAULT, executors=[]), False, None
+    prefs = json.loads(row[1])
+    if not isinstance(prefs, dict) or set(prefs) != set(DEFAULT):
+        raise ValueError("unknown field")
+    if row[4] is not None:
+        extra = json.loads(row[4])
+        if (
+            not isinstance(extra, dict)
+            or set(extra) != {"executors", "enabled", "floating"}
+            or not extra["executors"]
+        ):
+            raise ValueError("invalid multiple settings")
+        prefs.update(extra)
+    prefs = validate(prefs)
     # Old Qwen aliases did not record the provider. Never automatically send
     # work to whichever endpoint happens to be configured after an upgrade.
-    if "qwen" in (prefs["lead"], prefs["executor"]):
+    if prefs["lead"] == "qwen" or any(
+        w["executor"] == "qwen" for w in prefs["executors"] or [prefs]
+    ):
         prefs["enabled"] = prefs["floating"] = False
     return row[0], prefs, row[2] is not None, row[3]
 
@@ -310,15 +345,66 @@ def read(db, sid):
         return snapshot(v, ver, hidden, children)
 
 
+def _pin(role, choice, effort, options, *, unpinned):
+    if choice == "qwen" and unpinned:
+        raise RouteError(
+            f"Legacy Qwen {role}: select an exact provider/model from /orch models qwen."
+        )
+    token = key(choice, options)
+    if token is None:
+        raise RouteError(
+            "Qwen unavailable or ambiguous. Choose an exact provider/model from /orch models qwen."
+        )
+    if token not in options:
+        raise RouteError(
+            f"Unavailable {role} model. Choose a provider/model from /orch models."
+        )
+    levels = options[token]["efforts"]
+    if effort not in levels:
+        raise RouteError(
+            f"Unsupported {role} effort. Use {', '.join(levels)}. See /orch models."
+        )
+    return ALIASES.get(token, token)
+
+
+def _pin_routes(result, previous, changes, options):
+    # Validate all active routes together. While off, allow each stale role
+    # to be repaired independently. Never re-resolve a stored Qwen alias.
+    for role, dial in ROLES:
+        dormant = role == "executor" and result["executors"]
+        if dormant and all(result[k] == previous[k] for k in (role, dial)):
+            continue
+        if not result["enabled"] and role not in changes and dial not in changes:
+            continue
+        result[role] = _pin(
+            role, result[role], result[dial], options, unpinned=previous[role] == "qwen"
+        )
+    if not result["enabled"] and "executors" not in changes:
+        return
+    seen = set()
+    unpinned = any(w["executor"] == "qwen" for w in previous["executors"])
+    for entry in result["executors"]:
+        choice = _pin(
+            "executor", entry["executor"], entry["effort"], options, unpinned=unpinned
+        )
+        pin = resolve(choice, entry["effort"], options)
+        if pin in seen:
+            raise RouteError("Duplicate executor model. See /orch models.")
+        seen.add(pin)
+        entry["executor"] = choice
+
+
 def update(db, sid, version, changes, *, options=None):
     if not isinstance(changes, dict) or not changes:
         raise ValueError("changes required")
     changes = changes.copy()
-    check_routes = changes.get("enabled") or any(
-        role in changes or dial in changes for role, dial in ROLES
+    check_routes = (
+        changes.get("enabled")
+        or "executors" in changes
+        or any(role in changes or dial in changes for role, dial in ROLES)
     )
     # Fetch host configuration before taking the SQLite writer lock. The
-    # stored roles, version and resulting pair are still checked under lock.
+    # stored roles, version and resulting routes are still checked under lock.
     if check_routes and options is None:
         options = catalog()
     cap = ceiling()
@@ -345,35 +431,19 @@ def update(db, sid, version, changes, *, options=None):
                 con.execute("DELETE FROM hidden_controls WHERE id=?", (sid,))
         result = validate(v | changes)
         if check_routes:
-            for role, dial in ROLES:
-                if (
-                    not result["enabled"]
-                    and role not in changes
-                    and dial not in changes
-                ):
-                    continue
-                if v[role] == result[role] == "qwen":
-                    raise RouteError(
-                        f"Legacy Qwen {role}: select an exact provider/model from /orch models qwen."
-                    )
-                token = key(result[role], options)
-                if token is None:
-                    raise RouteError(
-                        "Qwen unavailable or ambiguous. Choose an exact provider/model from /orch models qwen."
-                    )
-                if token not in options:
-                    raise RouteError(
-                        f"Unavailable {role} model. Choose a provider/model from /orch models."
-                    )
-                levels = options[token]["efforts"]
-                if result[dial] not in levels:
-                    raise RouteError(
-                        f"Unsupported {role} effort. Use {', '.join(levels)}. See /orch models."
-                    )
-                if result[role] == "qwen":
-                    result[role] = token
+            _pin_routes(result, v, changes, options)
         # Legacy readers must not activate another model on downgrade.
-        legacy = result
+        policy = {k: result[k] for k in DEFAULT}
+        if result["executors"]:
+            policy["enabled"] = policy["floating"] = False
+            extra = {k: result[k] for k in ("executors", "enabled", "floating")}
+            con.execute(
+                "INSERT OR REPLACE INTO multiple_executors VALUES(?,?,?)",
+                (sid, ver + 1, json.dumps(extra, allow_nan=False)),
+            )
+        else:
+            con.execute("DELETE FROM multiple_executors WHERE id=?", (sid,))
+        legacy = policy
         if any(
             result[role] not in MODELS or result[dial] not in LEGACY_EFFORTS
             for role, dial in ROLES
@@ -387,6 +457,6 @@ def update(db, sid, version, changes, *, options=None):
         )
         con.execute(
             "INSERT OR REPLACE INTO policy VALUES(?,?,?,?)",
-            (sid, ver + 1, json.dumps(result, allow_nan=False), children),
+            (sid, ver + 1, json.dumps(policy, allow_nan=False), children),
         )
         return snapshot(result, ver + 1, hidden, children, cap)

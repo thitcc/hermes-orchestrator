@@ -234,6 +234,269 @@ def test_guardrail_halt_only_fails_its_worker(session, monkeypatch):
     assert counts["failed"] == counts["completed"] == 1
 
 
+MULTIPLE = [
+    {"executor": "opus", "effort": "medium"},
+    {"executor": "neon", "effort": "high"},
+    {"executor": "anthropic/claude-opus-5-6[1m]", "effort": "low"},
+]
+
+
+@pytest.fixture
+def multiple(session, monkeypatch):
+    from engine import native
+
+    change, _, _, parent, tmp = session
+    saved = change(enabled=True, children=1, executors=MULTIPLE)
+    assert saved.get("executors") == MULTIPLE, saved
+    calls = []
+
+    def reader(leader, goal, choice, effort, **kw):
+        assert leader is parent and kw["readers"]
+        assert kw["selection"] == routes.resolve(choice, effort)
+        calls.append((goal, choice, effort))
+        return {"ok": True, "output": f"answer {len(calls)}"}
+
+    def external(**kw):
+        assert kw["read_only"] and kw["workdir"] == str(tmp)
+        calls.append((kw["goal"], "neon", kw["effort"]))
+        return {"ok": False, "code": "review_required", "review": "unverified"}
+
+    monkeypatch.setattr(native, "preflight", lambda *a: None)
+    monkeypatch.setattr(plugin.antigravity, "preflight", lambda *a: None)
+    monkeypatch.setattr(native, "execute", reader)
+    monkeypatch.setattr(plugin, "neon", external)
+    return calls
+
+
+def test_multiple_one_goal_per_route(session, multiple):
+    change, call, hooks, parent, _ = session
+    context = hooks["pre_llm_call"](model=parent.model)["context"]
+    assert "Multiple" in context and "provider" in context and "Single" in context
+    goal = "Check the cache boundary"
+    result = call(goal=goal, titles=["Cache"])
+    assert result["origin"] == "new" and result["ok"] is False
+    assert result["total"] == result["completed"] == 3
+    summary = result["summary"]
+    assert (summary["peak"], summary["queued_initial"]) == (1, 2)
+    assert summary["counts"]["completed"] == 2 and summary["counts"]["failed"] == 1
+    assert summary["route"]["executor"] == "Multiple"
+    assert "effort" not in summary["route"]
+    assert multiple == [(goal, r["executor"], r["effort"]) for r in MULTIPLE]
+    first, second, third = result["results"]
+    assert first["output"] == "answer 1" and third["output"] == "answer 3"
+    assert second["code"] == "review_required" and not second["ok"]
+    jid = result["job_id"]
+    assert call(goal=goal, read_only=True)["job_id"] == jid and len(multiple) == 3
+    change(executors=[])
+    assert call(job_id=jid)["results"] == result["results"]
+    row = parent.activity({}, session_id="a")["jobs"][0]
+    assert goal not in str(row) and "unverified" not in str(row)
+    for index, (entry, pin) in enumerate(zip(row["items"], MULTIPLE, strict=True)):
+        provider, model = routes.resolve(pin["executor"])
+        route = dict(pin, provider=provider, model=model)
+        assert entry["route"] == result["results"][index]["route"] == route
+        detail = parent.activity(
+            {"action": "detail", "job_id": jid, "index": index}, session_id="a"
+        )
+        assert (
+            detail["prompt"]
+            == (plugin.antigravity.REVIEW_PROMPT if index == 1 else "") + goal
+        )
+        assert "unverified" not in str(detail)
+    change(executors=MULTIPLE)
+    parent._current_turn_token = "fresh"
+    assert call(goal=goal)["job_id"] != jid and len(multiple) == 6
+
+
+def test_multiple_refuses_before_any_worker(session, multiple, monkeypatch):
+    from engine import native
+
+    change, call, _, parent, _ = session
+    for overrides in (
+        {"tasks": ["one", "two"]},
+        {"goal": "one", "read_only": False},
+        {"goal": "one", "executor": "astra"},
+        {"goal": "one", "executors": []},
+    ):
+        assert call(**overrides)["admitted"] is False
+    with monkeypatch.context() as patch:
+        patch.setattr(plugin.antigravity, "preflight", lambda *a: "offline")
+        assert call(goal="one")["admitted"] is False
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            native,
+            "preflight",
+            lambda *a: "unavailable" if a[2].startswith("anthropic/") else None,
+        )
+        assert call(goal="two")["admitted"] is False
+    with monkeypatch.context() as patch:
+        patch.setattr(native, "preflight", lambda *a: change(executors=[]) and None)
+        assert call(goal="changed")["admitted"] is False
+    assert not multiple and not parent.activity({}, session_id="a")["jobs"]
+
+
+@pytest.mark.parametrize("window", [4.8, 240])
+def test_multiple_neon_preflight_obeys_host_window_and_stop(
+    session, monkeypatch, window
+):
+    from engine import antigravity, jobs, native
+
+    change, call, _, parent, _ = session
+    change(enabled=True, executors=MULTIPLE)
+    now = [100.0]
+    monkeypatch.setattr(jobs, "window", lambda: window)
+    monkeypatch.setattr(plugin, "monotonic", lambda: now[0])
+    monkeypatch.setattr(antigravity, "time", NS(monotonic=plugin.monotonic))
+    observed = []
+
+    def first_route(*args):
+        now[0] += 2
+
+    def metadata(cwd, slug, supervisor):
+        supervisor.advance("catalog")
+        observed.append(supervisor.remaining())
+        parent._interrupt_requested = True
+        try:
+            supervisor.remaining()
+        except antigravity._Cancelled:
+            observed.append("cancelled")
+            raise
+
+    monkeypatch.setattr(native, "preflight", first_route)
+    monkeypatch.setattr(antigravity, "_metadata", metadata)
+    response = call(goal="bounded")
+    assert not response["admitted"] and not parent.status()["jobs"]
+    assert observed == [pytest.approx(min(window - 2, 15)), "cancelled"]
+
+
+def test_multiple_concurrent_retries_charge_once(session, multiple, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
+    from threading import Barrier
+
+    from agent.subagents import spawn
+
+    _, call, _, parent, _ = session
+    ready = Barrier(2, timeout=10)
+    charges = []
+
+    def check(*args):
+        ready.wait()
+
+    monkeypatch.setattr(plugin.antigravity, "preflight", check)
+    monkeypatch.setattr(spawn, "_oneshot_spawn_budget", lambda _, n: charges.append(n))
+    with ThreadPoolExecutor(2) as pool:
+        calls = [pool.submit(copy_context().run, call, goal="same") for _ in range(2)]
+        a, b = [f.result() for f in calls]
+    assert {a["origin"], b["origin"]} == {"new", "duplicate"}
+    assert a["job_id"] == b["job_id"] and len(parent.status()["jobs"]) == 1
+    assert len(multiple) == 3 and charges == [3]
+
+
+def test_multiple_failed_preflight_recovers_concurrent_receipt(
+    session, multiple, monkeypatch
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
+    from threading import Event
+
+    _, call, _, parent, _ = session
+    entered, release = Event(), Event()
+
+    def check(*args):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(10)
+            return "offline"
+        return None
+
+    monkeypatch.setattr(plugin.antigravity, "preflight", check)
+    with ThreadPoolExecutor(1) as pool:
+        delayed = pool.submit(copy_context().run, call, goal="same")
+        try:
+            assert entered.wait(5)
+            owner = call(goal="same")
+            assert owner["origin"] == "new"
+        finally:
+            release.set()
+        retry = delayed.result()
+    assert retry["admitted"] and retry["origin"] == "duplicate", retry
+    assert retry["job_id"] == owner["job_id"]
+    assert len(parent.status()["jobs"]) == 1 and len(multiple) == 3
+
+
+def test_multiple_changed_settings_do_not_charge(session, multiple, monkeypatch):
+    from agent.subagents import spawn
+
+    change, call, _, parent, _ = session
+    charges = []
+    monkeypatch.setattr(spawn, "_oneshot_spawn_budget", lambda _, n: charges.append(n))
+    monkeypatch.setattr(
+        plugin.antigravity, "preflight", lambda *a: change(children=2) and None
+    )
+    response = call(goal="changed")
+    assert not response["admitted"] and "changed before admission" in response["error"]
+    assert not parent.status()["jobs"] and not multiple and not charges
+
+
+def test_multiple_preflight_respects_receipts_and_limits(
+    session, multiple, monkeypatch
+):
+    from agent.subagents import spawn
+
+    from engine import native
+
+    _, call, _, _, _ = session
+    charges = []
+    monkeypatch.setattr(spawn, "_oneshot_spawn_budget", lambda _, n: charges.append(n))
+    first = call(goal="one")
+    assert first["admitted"] and charges == [3]
+    monkeypatch.setattr(plugin.antigravity, "preflight", lambda *a: "offline")
+    assert call(goal="one").get("job_id") == first["job_id"]
+    assert not call(goal="two")["admitted"]
+
+    def changed(*args):
+        monkeypatch.setattr(native, "ceiling", lambda: 0)
+
+    monkeypatch.setattr(plugin.antigravity, "preflight", changed)
+    assert not call(goal="three")["admitted"]
+    assert len(multiple) == 3 and charges == [3]
+
+
+def test_multiple_native_queue_keeps_cancelled_route(session, multiple, monkeypatch):
+    from threading import Event
+
+    from engine import jobs, native
+
+    change, call, _, parent, _ = session
+    change(executors=MULTIPLE[::2])
+    entered, release = Event(), Event()
+    original = native.execute
+
+    def blocked(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(native, "execute", blocked)
+    monkeypatch.setattr(jobs, "window", lambda: 0.5)
+    try:
+        first = call(goal="Inspect", read_only=True)
+        assert first["state"] == "running" and entered.is_set()
+        jid = first["job_id"]
+        stop = {"action": "stop", "job_id": jid, "index": 1}
+        assert "error" in parent.activity(stop, session_id="other")
+        assert parent.activity(stop, session_id="a")["state"] == "cancelled"
+    finally:
+        release.set()
+    result = call(job_id=jid)
+    assert result["completed"] == 2 and result["ok"] is False
+    cancelled = result["results"][1]
+    assert cancelled["code"] == "cancelled"
+    assert cancelled["route"]["provider"] == "anthropic"
+    assert multiple == [("Inspect", "opus", "medium")]
+
+
 def test_validation_cleanup(session, monkeypatch):
     from agent.subagents import spawn
 
@@ -973,3 +1236,6 @@ def test_retry_is_not_a_new_spawn(session, monkeypatch, block):
     denied = call(goal="once")
     assert denied["admitted"] is False and "job_id" not in denied and "error" in denied
     assert seen == ["once"]
+    assert len(parent.status()["jobs"]) == 1
+    parent._current_turn_token = "fixture-turn"
+    assert call(goal="once")["job_id"] == first["job_id"]

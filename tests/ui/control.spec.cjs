@@ -6,7 +6,7 @@ const { test, expect } = require("@playwright/test"),
   settings = require("./settings.cjs"),
   { execFileSync } = require("node:child_process");
 const root = path.resolve(__dirname, "../..");
-async function setup(page, info) {
+async function setup(page, info, respond = settings) {
   const mobile = info.project.name === "mobile";
   const env = {
     ...process.env,
@@ -32,7 +32,7 @@ async function setup(page, info) {
       return { save: false, has_saved: false };
     expect(name).toBe("plugin.hermes-orchestrator.settings");
     if (p.catalog && outage) return { error: "offline" };
-    return settings(env, p);
+    return respond(env, p);
   });
   const bundle = esbuild.buildSync({
     entryPoints: [path.join(__dirname, "app.js")],
@@ -85,6 +85,344 @@ async function setup(page, info) {
     press,
   };
 }
+
+test("Multiple starts with an explicit second pick, excludes selected favorites and saves only executor routes", async ({
+  page,
+}, info) => {
+  const writes = [];
+  const { open, tap, flip, button, press, menu, stable, picks, btn } =
+    await setup(page, info, async (env, p) => {
+      if (p.changes) writes.push(p.changes);
+      return settings(env, p);
+    });
+  await open("multiple");
+  await page.evaluate(() =>
+    localStorage.setItem(
+      "hermes.desktop.favorite-models",
+      JSON.stringify([
+        "antigravity::gemini-4-neon",
+        "claude-subscription-directsdk-experimental::claude-opus-5-6[1m]",
+      ]),
+    ),
+  );
+  await tap();
+  await flip("Enable for this chat");
+  await expect(button("Single")).toHaveAttribute("aria-pressed", "true");
+  await press(button("Multiple"));
+  await expect(menu).toHaveAccessibleName("Add executor");
+  await expect(menu.getByRole("searchbox")).toBeFocused();
+  await expect(menu.getByText(/Neon|Antigravity/)).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(button("Multiple")).toBeFocused();
+  expect(writes).toEqual([{ enabled: true }]);
+  await page.keyboard.press("Enter");
+  const favorite = menu.getByRole("group", { name: "Favorites" });
+  await press(favorite.getByText("claude-opus-5-6[1m]"));
+  await stable();
+  const executors = [
+    { executor: "neon", effort: "high" },
+    { executor: "opus", effort: "high" },
+  ];
+  expect(writes.at(-1)).toEqual({ executors });
+  await expect(button("Multiple")).toHaveAttribute("aria-pressed", "true");
+  await expect(btn).toHaveAccessibleName(/Astra High → 2 executors/);
+  await expect(btn).toHaveText("2");
+  await expect(menu.getByText(/same read-only task.*usage/)).toBeVisible();
+  await expect(menu.getByText("2 executors can run together")).toBeVisible();
+  await flip("Floating control");
+  await expect(btn).toHaveText("Astra High → 2 executors");
+  await flip("Show model names and effort");
+  await expect(btn).toHaveText("2");
+  expect(picks).toHaveLength(1);
+});
+
+test("Multiple keeps independent efforts, ordered providers and the last route when removing", async ({
+  page,
+}, info) => {
+  const { open, tap, button, press, menu, stable, picks, env, btn, mobile } =
+    await setup(page, info);
+  const session_id = "limit";
+  const first = { executor: "neon", effort: "low" };
+  const second = { executor: "opus", effort: "high" };
+  const third = { executor: "anthropic/claude-opus-5-6[1m]", effort: "high" };
+  const saved = () => settings(env, { session_id });
+  await settings(env, {
+    session_id,
+    version: 0,
+    changes: { enabled: true, children: 2, executors: [first, second] },
+  });
+  await open(session_id);
+  await tap();
+  const neon = button("Change Gemini 4 Neon, Antigravity CLI");
+  await expect(neon).toBeEnabled();
+  await press(button("Add executor"));
+  const search = menu.getByRole("searchbox");
+  await search.fill("claude");
+  await expect(menu.getByText("claude-opus-5-6[1m]")).toHaveCount(1);
+  await search.press("Enter");
+  await stable();
+  const api = button("Change claude-opus-5-6[1m], Anthropic");
+  await expect(api).toBeFocused();
+  expect((await saved()).executors).toEqual([first, second, third]);
+  await expect(
+    menu.getByText("Up to 2 at a time · 1 queued at start"),
+  ).toBeVisible();
+  await press(button("Decrease"));
+  await expect(
+    menu.getByText("Up to 1 at a time · 2 queued at start"),
+  ).toBeVisible();
+  await press(api);
+  await expect(menu.getByTitle(third.executor)).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await search.fill("Qwen4-Demo");
+  await search.press("Enter");
+  await stable();
+  await expect(button("Change Qwen4-Demo, Local Models")).toBeFocused();
+  await press(button("Qwen4-Demo effort: High, Local Models"));
+  await expect(button("XHigh")).toHaveCount(0);
+  await expect(button("High")).toBeFocused();
+  await press(button("Off"));
+  await stable();
+  await expect(button("Qwen4-Demo effort: Off, Local Models")).toBeFocused();
+  const remaining = { executor: "custom:studio/Qwen4-Demo", effort: "none" };
+  expect((await saved()).executors).toEqual([first, second, remaining]);
+  const remove = button("Remove Gemini 4 Neon, Antigravity CLI");
+  if (mobile) {
+    for (const control of [
+      remove,
+      neon,
+      button("Multiple"),
+      button("Add executor"),
+    ]) {
+      const box = await control.boundingBox();
+      expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+    }
+  }
+  expect(await menu.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+  await press(remove);
+  await stable();
+  await expect(btn).toHaveText("2");
+  await press(button("Remove claude-opus-5-6[1m], Claude Code (subscription)"));
+  await stable();
+  await expect(button("Single")).toBeFocused();
+  await expect(button("Executor model")).toHaveText("Qwen4-Demo");
+  await expect(button("Executor effort")).toHaveText("Off");
+  expect(await saved()).toMatchObject({ ...remaining, executors: [] });
+  await press(button("Multiple"));
+  await expect(search).toBeFocused();
+  expect(picks).toHaveLength(0);
+});
+
+test("Multiple restores only by explicit choice in the same chat, never from a stale picker", async ({
+  page,
+}, info) => {
+  const { open, tap, flip, button, press, menu, stable, picks, env } =
+    await setup(page, info);
+  const session_id = "remember";
+  const executors = [
+    { executor: "opus", effort: "low" },
+    { executor: "custom:studio/other", effort: "default" },
+  ];
+  await settings(env, {
+    session_id,
+    version: 0,
+    changes: { enabled: true, executors },
+  });
+  await open(session_id);
+  await tap();
+  await press(button("Single"));
+  await stable();
+  await expect(button("Executor model")).toHaveText("Gemini 4 Neon");
+  expect((await settings(env, { session_id })).executors).toEqual([]);
+  await press(button("Multiple"));
+  await stable();
+  await expect(button("Add executor")).toBeEnabled();
+  const saved = await settings(env, { session_id });
+  expect(saved.executors).toEqual(executors);
+  await press(button("Add executor"));
+  await expect(menu.getByRole("searchbox")).toBeFocused();
+  await settings(env, {
+    session_id,
+    version: saved.version,
+    changes: { executors: [] },
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(button("Single")).toHaveAttribute("aria-pressed", "true");
+  await press(button("Multiple"));
+  await expect(menu.getByRole("searchbox")).toBeFocused();
+  expect(picks).toHaveLength(0);
+  await open("different");
+  await tap();
+  await flip("Enable for this chat");
+  await press(button("Multiple"));
+  await expect(menu.getByRole("searchbox")).toBeFocused();
+  await expect(button("Back")).toBeEnabled();
+  await press(button("Back"));
+  await expect(button("Single")).toHaveAttribute("aria-pressed", "true");
+});
+
+for (const field of ["model", "effort"]) {
+  test(`Single closes its stale ${field} picker when another client switches to Multiple`, async ({
+    page,
+  }, info) => {
+    const writes = [];
+    const { open, tap, button, press, menu, picks, env } = await setup(
+      page,
+      info,
+      (env, p) => {
+        if (p.changes) writes.push(p.changes);
+        return settings(env, p);
+      },
+    );
+    const session_id = "stale-single";
+    const saved = await settings(env, {
+      session_id,
+      version: 0,
+      changes: { enabled: true },
+    });
+    await open(session_id);
+    await tap();
+    await press(button(`Executor ${field}`));
+    await expect(button("Back")).toBeVisible();
+    await settings(env, {
+      session_id,
+      version: saved.version,
+      changes: {
+        executors: [
+          { executor: "opus", effort: "low" },
+          { executor: "custom:studio/other", effort: "default" },
+        ],
+      },
+    });
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(button("Multiple")).toHaveAttribute("aria-pressed", "true");
+    await expect(menu).toHaveAccessibleName("Orchestrator");
+    await expect(button(`Executor ${field}`)).toHaveCount(0);
+    expect(writes).toEqual([]);
+    expect(picks).toEqual([]);
+  });
+}
+
+test("Multiple checks active routes before changing the leader, not the dormant Single selection", async ({
+  page,
+}, info) => {
+  let unavailable = "opus";
+  const { open, tap, button, press, flip, menu, stable, picks, env } =
+    await setup(page, info, async (env, p) => {
+      const result = await settings(env, p);
+      if (p.catalog) delete result.models[unavailable];
+      return result;
+    });
+  const session_id = "availability";
+  await settings(env, {
+    session_id,
+    version: 0,
+    changes: {
+      executors: [
+        { executor: "opus", effort: "high" },
+        { executor: "custom:studio/other", effort: "default" },
+      ],
+    },
+  });
+  await open(session_id);
+  await tap();
+  await flip("Enable for this chat");
+  await stable();
+  await expect(menu.getByRole("alert")).toContainText("Choose available");
+  await expect(menu.getByText("Unavailable: opus")).toBeVisible();
+  expect(picks).toHaveLength(0);
+  unavailable = "neon";
+  await press(button("Close"));
+  await tap();
+  await flip("Enable for this chat");
+  await stable();
+  await expect(button("Single")).toBeDisabled();
+  await expect(button("Leader model")).toHaveText("gpt-6.3-astra");
+  expect(picks).toHaveLength(1);
+  await flip("Enable for this chat");
+  await stable();
+  await expect(
+    menu.getByRole("switch", { name: "Enable for this chat · 2 executors" }),
+  ).not.toBeChecked();
+  await press(button("Single"));
+  await stable();
+  await flip("Enable for this chat");
+  await stable();
+  expect((await settings(env, { session_id })).executors).toEqual([]);
+  expect(picks).toHaveLength(1);
+});
+
+test("Multiple is absent on older agents and unavailable without a second distinct route", async ({
+  page,
+}, info) => {
+  const { open, tap, button, flip, menu, press } = await setup(
+    page,
+    info,
+    async (env, p) => {
+      const result = await settings(env, p);
+      if (p.session_id === "legacy") delete result.executors;
+      if (p.catalog)
+        result.models = {
+          astra: result.models.astra,
+          neon: result.models.neon,
+        };
+      return result;
+    },
+  );
+  await open("legacy");
+  await tap();
+  await flip("Enable for this chat");
+  await expect(button("Executor model")).toBeEnabled();
+  await expect(button("Multiple")).toHaveCount(0);
+  await open("two");
+  await tap();
+  await flip("Enable for this chat");
+  await press(button("Multiple"));
+  await menu.getByRole("searchbox").fill("astra");
+  await menu.getByRole("searchbox").press("Enter");
+  await expect(button("Add executor")).toBeDisabled();
+  await expect(button("Single")).toBeEnabled();
+});
+
+test("Multiple with 32 routes keeps the trigger and last row reachable, never adds a 33rd", async ({
+  page,
+}, info) => {
+  const executors = Array.from({ length: 32 }, (_, i) => ({
+    executor: `custom:studio/Local-${i}`,
+    effort: "high",
+  }));
+  const { open, tap, button, press, menu, btn } = await setup(
+    page,
+    info,
+    async (env, p) => {
+      const result = await settings(env, p);
+      if (!p.catalog) return { ...result, executors, enabled: true };
+      for (const [i, { executor }] of executors.entries())
+        result.models[executor] = {
+          ...result.models["custom:studio/Qwen4-Demo"],
+          model: `Local-${i}`,
+        };
+      return result;
+    },
+  );
+  await open("many");
+  await tap();
+  const last = button("Change Local-31, Local Models");
+  await expect(last).toBeEnabled();
+  await expect(button("Add executor")).toBeDisabled();
+  await expect(btn).toHaveText("32");
+  const panel = await menu.boundingBox();
+  expect(panel.y + panel.height).toBeLessThan((await btn.boundingBox()).y);
+  await press(last);
+  await expect(menu.getByRole("searchbox")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(last).toBeFocused();
+  await expect(last).toBeInViewport({ ratio: 1 });
+});
 
 test("role catalog groups by provider, sorts by release and preserves exact identity", async ({
   page,
@@ -420,6 +758,60 @@ test("providers with identical labels and long model IDs stay distinguishable on
     true,
   );
 });
+
+for (const mode of ["Single", "Multiple"]) {
+  test(`${mode} does not predict a queue or offer a reset when limits are unavailable`, async ({
+    page,
+  }, info) => {
+    let unavailable = true;
+    const { env, open, tap, button, menu } = await setup(
+      page,
+      info,
+      async (env, p) => {
+        const result = await settings(env, p);
+        return unavailable && !p.catalog
+          ? { ...result, hermes_children: 0, effective_children: 0 }
+          : result;
+      },
+    );
+    const multiple = mode === "Multiple";
+    const session_id = "limit";
+    await settings(env, {
+      session_id,
+      version: 0,
+      changes: multiple
+        ? {
+            enabled: true,
+            children: 1,
+            executors: [
+              { executor: "neon", effort: "high" },
+              { executor: "opus", effort: "low" },
+            ],
+          }
+        : { enabled: true },
+    });
+    await open(session_id);
+    await tap();
+    await expect(button(mode)).toHaveAttribute("aria-pressed", "true");
+    const limit = menu.locator(".ho-limit");
+    const value = limit.getByLabel("Maximum parallel executors");
+    await expect(value).toHaveText("—");
+    await expect(limit.getByText("Limits unavailable")).toBeVisible();
+    await expect(limit).not.toContainText(
+      /Hermes default|limited to|queued|run together/,
+    );
+    await expect(button("Use Hermes default")).toHaveCount(0);
+    await expect(button("Increase")).toBeDisabled();
+    await expect(button("Decrease")).toBeDisabled();
+    if (multiple)
+      await expect(limit.getByText("No new tasks can start.")).toBeVisible();
+    unavailable = false;
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(value).toHaveText(multiple ? "1" : "3");
+    await expect(button(multiple ? "Increase" : "Decrease")).toBeEnabled();
+    await expect(limit).not.toContainText(/unavailable|No new tasks/);
+  });
+}
 
 test("parallel limit saves per chat, honors the ceiling and returns to inheritance", async ({
   page,
