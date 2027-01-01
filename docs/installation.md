@@ -42,7 +42,7 @@ hermes plugins info hermes-orchestrator
 hermes plugins doctor hermes-orchestrator --ci
 ```
 
-Check the name, version and status. For 0.4.1 expect two tools and two hooks. For structural validation, `hermes plugins validate` takes the **installed directory path**, not just the plugin name.
+Check the name, version and status. Expect two tools and three hooks in 0.4.2 (two hooks in 0.4.1). For structural validation, `hermes plugins validate` takes the **installed directory path**, not just the plugin name.
 
 ```sh
 hermes plugins enable hermes-orchestrator

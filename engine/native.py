@@ -14,8 +14,19 @@ _BUILD = Lock()  # Core child construction is not thread safe.
 
 _READERS = {"read_file", "search_files"}
 _RESTRICTED = ContextVar("orch_readers", default=False)
+_WORKER = ContextVar("orch_worker", default=None)
 _ACTIVE = {}
 _LOCK = Lock()
+
+
+def observe_end(session_id=None, turn_exit_reason=None, **kw):
+    # Hermes copies the worker context into the child and hook threads. Check
+    # the live ID too: compaction can rotate it, and nested turns share context.
+    worker = _WORKER.get()
+    if worker and session_id and turn_exit_reason == "guardrail_halt":
+        child, halted = worker
+        if session_id == getattr(child, "session_id", None):
+            halted.set()
 
 
 def reader_denied(session_id, name):
@@ -167,6 +178,8 @@ def execute(
     if err or not children:
         return {"error": "Worker could not start."}
     restriction = None
+    halted = Event()
+    worker = None
     ready = False
     ended = Event()
     watcher = None
@@ -208,6 +221,7 @@ def execute(
             watcher.start()
         if progress is not None:
             relay = _observe(child, progress)
+        worker = _WORKER.set((child, halted))
         ready = True
         out = api._run_single_child(
             0,
@@ -219,6 +233,8 @@ def execute(
             owner_session_record=record,
         )
     finally:
+        if worker is not None:
+            _WORKER.reset(worker)
         ended.set()
         if ready and progress is not None:
             child.tool_progress_callback = relay
@@ -231,7 +247,14 @@ def execute(
                 _ACTIVE.pop(id(child), None)
         if not ready:
             api._discard_built_children(children, parent)
-    if out.get("status") != "completed" or out.get("truncated"):
+    # A completed runner can still return unfinished work. Older hosts omit
+    # the cause or report completion even after a tool guardrail stopped it.
+    if (
+        out.get("status") != "completed"
+        or out.get("truncated")
+        or out.get("exit_reason", "completed") != "completed"
+        or halted.is_set()
+    ):
         # Only an actual interrupt after our signal acknowledges our stop.
         code = out.get("status")
         if code == "interrupted" and sent:

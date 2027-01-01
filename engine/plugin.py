@@ -454,6 +454,7 @@ def attach(ctx):
 
     ctx.register_hook("pre_llm_call", instruction)
     ctx.register_hook("pre_tool_call", guard)
+    ctx.register_hook("on_session_end", native.observe_end)
     ctx.register_tool(
         "orch_execute",
         "hermes_orchestrator",
