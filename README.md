@@ -1,6 +1,6 @@
 # Hermes Orchestrator
 
-Keep one model in the conversation while another writes code or runs tests. In each Hermes chat, choose a **leader** to plan and check the work and an **executor** to carry it out. Your global model stays the same.
+Keep one model in the conversation while another writes code or runs tests. Pick a **leader** per Hermes chat, then delegate work to one executor or ask several models the same question. Your global model stays the same.
 
 ![Four tasks in the Hermes composer: one finished, two running and one queued](docs/supervision.png)
 
@@ -37,7 +37,7 @@ The picker lists compatible models from the providers you configure in Hermes. S
 Using Hermes without Desktop? Skip to [slash commands](#slash-commands).
 
 1. Open the control beside the model picker and turn on **Enable for this chat**.
-2. Choose a leader and an executor. Set the reasoning effort for each where available. Confirm the chat model change if Hermes asks.
+2. Choose a leader and an executor in **Single** (the default). Set the reasoning effort for each where available. Confirm the chat model change if Hermes asks.
 3. Leave **Maximum parallel executors** at **Hermes default** or set a lower limit for this chat.
 
 <p align="center">
@@ -49,6 +49,19 @@ Compact view: [Settings](docs/settings-touch.png) · [Model picker](docs/catalog
 
 Turn on **Bird** to use a paper bird as the control icon across chats on this device. Turn it off to restore the original icon. Neither choice affects which models run.
 
+## Compare answers
+
+Choose **Multiple** and pick a second executor. Use **Add executor** for more. Each of the 2–32 distinct provider/model pairs gets the same read-only task, not the other models' answers. Each run counts toward usage. Only share context you're comfortable sending to every selected provider.
+
+<p align="center">
+  <img src="docs/multiple.png" width="48%" align="top" alt="Three executors with individual providers and effort settings, two running at a time">
+  <img src="docs/multiple-touch.png" width="48%" align="top" alt="Multiple mode and its executor list on a touch screen">
+</p>
+
+For example, ask Astra to compare ways to prevent cache leaks between chats. With two slots and three executors, one waits. Open the taskbar to inspect each answer. The leader is asked to label the responses by model, provider and effort, then give its own assessment. If one fails, the others remain available. No model is substituted.
+
+Switch back to **Single** for edits or to split different tasks across workers. Multiple restricts native workers to file reads and searches and uses Neon's read-only CLI policy. These are tool restrictions, not an OS sandbox. The leader is still your Hermes session.
+
 ## Follow the work
 
 When work starts, open **Orchestration** above the message field. A count of `1/4` means one task has finished. Open it to check the outcome: warnings, failures and cancellations count too.
@@ -59,7 +72,7 @@ Turning orchestration off blocks new delegations. Running and queued tasks conti
 
 ### Save execution summaries
 
-This profile setting is off by default. Turn it on to keep task counts, model choices and timing for 30 days in the original chat. Summaries exclude prompts, transcripts and outputs. Clearing them leaves the chat history and execution receipts intact.
+This profile setting is off by default. Turn it on to keep task counts, timing and route information for 30 days in the original chat. In Multiple, the summary records the mode and batch totals, not the individual executors. Summaries exclude prompts, transcripts and outputs. Clearing them leaves the chat history and execution receipts intact.
 
 ## Slash commands
 
@@ -67,15 +80,16 @@ Use `/orch` even with the [Desktop control hidden](docs/command-only.png). Send 
 
 | Command | What it does |
 | --- | --- |
-| `/orch status` · `/orch help` | Check the saved pair and state, or see command syntax. |
+| `/orch status` · `/orch help` | Check the saved models and mode, or see command syntax. |
 | `/orch models [query] [page]` | Find model IDs and supported reasoning levels. |
-| `/orch <leader> <effort> <executor> <effort>` | Save the pair and enable orchestration. |
+| `/orch <leader> <effort> <executor> <effort>` | Save the pair and enable Single. |
+| `/orch multiple astra high opus high neon medium` | Enable Multiple with Astra leading Opus and Neon. Append more model/effort pairs as needed. |
 | `/orch on` · `/orch off` | Enable or disable delegation for this chat. |
 | `/orch children 2` · `/orch children default` | Limit parallel executors to two or restore the Hermes limit. |
 | `/orch jobs` · `/orch cancel <id>` | List recent jobs or request cancellation. |
 | `/orch hide` · `/orch show` | Hide or restore the Desktop control without changing delegation. |
 
-Setting the pair with `/orch` does not switch the chat model. Select the matching leader and effort in Hermes, then check `/orch status`. Change settings while the chat is idle.
+Setting models with `/orch` does not switch the chat model. Select the matching leader and effort in Hermes, then check `/orch status`. Change settings while the chat is idle.
 
 ## Documentation
 

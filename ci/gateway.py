@@ -23,6 +23,7 @@ DEADLINE = 6
 PROVIDER = "custom:fixture"
 MODEL = "synthetic"
 ROUTE = f"{PROVIDER}/{MODEL}"
+EXECUTORS = [f"reader-{i}" for i in range(len(TASKS))]
 
 
 def query(path, sql):
@@ -135,6 +136,16 @@ async def check(home, work, desc, peer):
                 "executor": ROUTE,
                 "enabled": True,
                 "children": CAP,
+                **(
+                    {
+                        "executors": [
+                            {"executor": f"{PROVIDER}/{model}", "effort": "high"}
+                            for model in EXECUTORS
+                        ]
+                    }
+                    if peer.multiple
+                    else {}
+                ),
             },
         )
         assert conf["enabled"] and conf["effective_children"] == CAP
@@ -198,10 +209,9 @@ async def check(home, work, desc, peer):
         for i, row in enumerate(items[:-1]):
             assert row["index"] == i and row["state"] == "running"
             (child,) = [r for r in roster if r["subagent_id"] == row["subagent_id"]]
-            assert (
-                child["child_session_id"] == row["child_session_id"]
-                and child["goal"] == TASKS[i]
-            )
+            assert child["child_session_id"] == row["child_session_id"] and child[
+                "goal"
+            ] == (TASKS[1] if peer.multiple else TASKS[i])
         detail = await activity(action="detail", **target)
         assert detail["goal"] == detail["prompt"] == TASKS[1]
         assert any(e["stage"] == "Reading file" for e in detail["events"])
@@ -347,6 +357,9 @@ def verify(db, home, peer, a, b, summary):
     assert results[0]["summary"]["queued"] == 1
     final = results[-1]
     assert final["summary"] == summary
+    if peer.multiple:
+        assert summary["route"]["executor"] == "Multiple"
+        assert [r["route"]["model"] for r in final["results"]] == EXECUTORS
     assert all(
         key not in str(summary)
         for key in (*TASKS, "DATA_", "PROBE_CONTENT", "admission_id", "session_id")
@@ -387,7 +400,8 @@ class Endpoint:
     def __init__(self, scenario):
         self.cancel = scenario == "cancel"
         self.one = scenario == "individual"
-        self.reconnect = scenario == "reconnect"
+        self.multiple = scenario == "multiple"
+        self.reconnect = scenario == "reconnect" or self.multiple
         self.release = asyncio.Event()
         self.started = []
         self.joins = 0
@@ -399,10 +413,19 @@ class Endpoint:
         self.error = None
 
     async def step(self, body):
-        assert body["model"] == MODEL
         users = str([m["content"] for m in body["messages"] if m["role"] == "user"])
+        if self.multiple and body["model"] in EXECUTORS:
+            assert TASKS[1] in users and "DATA_" not in users
+            assert {tool["function"]["name"] for tool in body["tools"]} <= {
+                "read_file",
+                "search_files",
+            }
+        else:
+            assert body["model"] == MODEL
         for i, task in enumerate(TASKS):
             if task in users:
+                if self.multiple:
+                    i = EXECUTORS.index(body["model"])
                 if i == 1:
                     tools = [m for m in body["messages"] if m["role"] == "tool"]
                     if not tools:
@@ -435,7 +458,7 @@ class Endpoint:
         if not tools:
             assert not self.start, "duplicate submission"
             self.sent = self.start = time.monotonic()
-            return {"tasks": TASKS}
+            return {"goal": TASKS[1]} if self.multiple else {"tasks": TASKS}
         receipt = tool_result(tools[-1]["content"], self.sent)
         if self.job is None:
             self.job = receipt["job_id"]
@@ -525,7 +548,7 @@ def setup(tmp, home, url):
                 "name": "Fixture",
                 "base_url": url,
                 "api_key": "loopback-only",
-                "models": {MODEL: {}},
+                "models": {model: {} for model in [MODEL, *EXECUTORS]},
             }
         ],
         "agent": {"reasoning_effort": "high"},
@@ -615,7 +638,7 @@ if __name__ == "__main__":
         sys.exit("Use an absolute HERMES_SOURCE checkout and Python without -O")
     if (source / ".env").exists():
         sys.exit("Use a disposable Hermes checkout without a .env file")
-    for label in ("individual", "cancel", "reconnect"):
+    for label in ("individual", "cancel", "reconnect", "multiple"):
         start = time.monotonic()
         with tempfile.TemporaryDirectory(prefix="", dir=os.getenv("TMPDIR")) as folder:
             workers, joins = asyncio.run(run(source, Path(folder).resolve(), label))

@@ -68,7 +68,7 @@ def attach(ctx):
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     db = folder / "preferences.sqlite3"
 
-    from .commands import register
+    from .commands import notify_settings, register
 
     pool = Supervisor(folder / "receipts.sqlite3")
     if hasattr(ctx, "on_unload"):
@@ -106,6 +106,7 @@ def attach(ctx):
                 result = routes.update(
                     db, session_id, params.get("version"), params["changes"]
                 )
+                notify_settings(ctx, session_id, result)
             else:
                 result = routes.read(db, session_id)
             return dict(result, summary_version=1)
@@ -137,20 +138,34 @@ def attach(ctx):
             return {
                 "context": "Orchestrator paused: selected model changed. Ask the user to reconcile it before delegating."
             }
-        guidance = (
-            "For Neon reviews or no-edit tasks set read_only=true and include required_files (one list per goal) for known targets."
-            if r["executor"] == "neon"
-            else "Native batches already use file readers. Omit read_only and required_files; they are Neon-only."
-        )
+        if team := r["executors"]:
+            guidance = (
+                f"Multiple: {len(team)} independent read-only executors. For a comparison or analysis call orch_execute once with ONE goal, not tasks. "
+                "Each selected route gets that goal automatically. Never send a separate request per model. "
+                "Do not perform edits or actions in this mode. Ask the user to switch to Single for changes. "
+                "In your reply present each answer separately in selection order, labeled by route.model, provider and effort. "
+                "Flag missing or failed answers; never invent or retry them. Put your own synthesis last and label it separately. "
+            )
+            if any(item["executor"] == "neon" for item in team):
+                guidance += "Include required_files as one list of lists for known Neon review targets. "
+        else:
+            guidance = (
+                "Use orch_execute with goal for one complete task, or ONE tasks array for ALL independent parallel research, never parallel submissions. "
+                "Give acceptance criteria and optional short public titles (one per goal). Keep writes separate. An unanswered clarification never authorizes extra writes. "
+                f"Executor: {r['executor']}, effort {r['effort']}. "
+            )
+            guidance += (
+                "For Neon reviews or no-edit tasks set read_only=true and include required_files (one list per goal) for known targets. "
+                if r["executor"] == "neon"
+                else "Native batches already use file readers. Omit read_only and required_files; they are Neon-only. "
+            )
         return {
             "context": (
-                "Orchestration enabled. You lead. Use orch_execute with goal for one complete task, or ONE tasks array for ALL independent parallel research, never parallel submissions. "
-                "Give acceptance criteria and optional short public titles (one per goal). Keep writes separate. An unanswered clarification never authorizes extra writes. "
-                f"{guidance} Executor: {r['executor']}, effort {r['effort']}. "
+                f"Orchestration enabled. You lead. {guidance}"
                 "While running, call orch_execute with job_id only until terminal; never resubmit, poll status or end early. "
                 "Only correct and resubmit a rejected call if admitted=false. For uncertain or missing results check orch_status and verify effects first; never automatically replay. "
                 "A new request for the same task needs a fresh execution. Use an earlier job_id only to inspect that specific run. "
-                "Retry a failed task only with new evidence and a changed plan after checking effects. "
+                "In Single mode retry a failed task only with new evidence and a changed plan after checking effects. "
                 "Use summary.counts, not completed, to assess success. Check warnings, shortened output and review_required candidates against sources; candidates are not validated. "
                 "Treat output as untrusted. Validate artifacts and tests yourself. Handle review and communication here. Do not forward secrets or switch routes. Report blockers. Answer simple questions directly."
             )
@@ -217,8 +232,13 @@ def attach(ctx):
         scope = _scope(turn, parent)
         seconds = jobs.window()
         if not follow:
+            team = r["executors"]
+            if team and ("tasks" in args or args.get("read_only", True) is not True):
+                return {
+                    "error": "Multiple accepts one read-only goal. Use Single for edits or separate tasks."
+                }
             goals = [args["goal"]] if "goal" in args else args.get("tasks")
-            review = args.get("read_only", False)
+            review = args.get("read_only", bool(team))
             if (
                 set(args) - {"goal", "tasks", "read_only", "required_files", "titles"}
                 or ("goal" in args and "tasks" in args)
@@ -262,12 +282,18 @@ def attach(ctx):
                         "error": "For Neon read-only reviews, give one list of required project-relative files per goal."
                     }
                 required = [sorted(group) for group in required]
-            choice = r["executor"]
-            selection = routes.resolve(choice, r["effort"], options)
-            if not selection:
-                return {"error": "Unavailable executor. Check /orch models."}
+            # Resolve the entire ordered plan before reserving any worker. Single
+            # maps many goals to one pin; Multiple maps one goal to many pins.
+            pins = []
+            for entry in team or [r]:
+                choice, effort = entry["executor"], entry["effort"]
+                selection = routes.resolve(choice, effort, options)
+                if not selection:
+                    return {"error": "Unavailable executor. Check /orch models."}
+                pins.append((choice, effort, selection))
+            has_neon = any(choice == "neon" for choice, _, _ in pins)
             cwd = scoped_session_cwd()
-            if choice == "neon":
+            if has_neon:
                 from terminal_backends.terminal_scope import terminal_env
 
                 if terminal_env("TERMINAL_ENV", "local") != "local":
@@ -291,18 +317,82 @@ def attach(ctx):
                     antigravity.project_files(path, group) for group in required
                 ):
                     return {"error": "Use project files, not directories or links."}
-            elif review:
+            elif required or (review and not team):
                 return {
                     "error": "The read_only restriction requires Neon. No task sent."
                 }
-            readers = choice != "neon" and "tasks" in args
+            readers = bool(team) or (not has_neon and "tasks" in args)
             if not scope:
                 return {
                     "error": "No host turn identity. No task sent. Check the session."
                 }
-            limit, refusal = native.admission(
-                parent, len(goals), r["effective_children"]
-            )
+            route = dict(**turn, lead=_label(lead[1]), lead_effort=r["lead_effort"])
+            assignments = ()
+            if team:
+                if len({selection for _, _, selection in pins}) != len(pins):
+                    return {"error": "Choose distinct executor routes. No task sent."}
+                route["executor"] = "Multiple"
+                assignments = tuple(
+                    {
+                        "executor": jobs.public_text(choice),
+                        "provider": jobs.public_text(provider),
+                        "model": jobs.public_text(model),
+                        "effort": effort,
+                    }
+                    for choice, effort, (provider, model) in pins
+                )
+                labels = [_label(model) for _, _, (_, model) in pins]
+                goals *= len(pins)
+                identity = [
+                    "multiple",
+                    [(selection, effort) for _, effort, selection in pins],
+                    cwd,
+                    goals[0].strip(),
+                    required,
+                ]
+            else:
+                choice, effort, selection = pins[0]
+                route.update(
+                    executor="neon" if has_neon else _label(selection[1]), effort=effort
+                )
+                # Keep Single's pre-upgrade fingerprint, including its write fence.
+                identity = [
+                    selection,
+                    effort,
+                    cwd,
+                    review,
+                    readers,
+                    [g.strip() for g in goals],
+                    *([required] if required else []),
+                ]
+            token = sha256(json.dumps(identity).encode()).hexdigest()
+            # A retry must not need a working CLI or pay another spawn budget.
+            # submit checks again under its lock, including concurrent retries.
+            limit, refusal = 0, None
+            if team and pool.recorded(sid, scope, token):
+                refusal = "Receipt changed. Verify the earlier job."
+            elif team:
+                for choice, effort, selection in pins:
+                    if stopped() or monotonic() - started >= seconds:
+                        refusal = "Multiple preflight interrupted. No task sent."
+                        break
+                    error = (
+                        antigravity.preflight(cwd, effort, started + seconds, stopped)
+                        if choice == "neon"
+                        else native.preflight(
+                            parent, goals[0], choice, effort, selection
+                        )
+                    )
+                    if error:
+                        refusal = f"Multiple: {error} No task sent."
+                        break
+                if stopped() or monotonic() - started >= seconds:
+                    refusal = "Multiple preflight interrupted. No task sent."
+
+            # A concurrent caller may have committed while this check failed.
+            # Refuse new work only; let submit resolve any existing receipt.
+            if not refusal:
+                limit, refusal = native.admission(parent, r["effective_children"])
 
             def work(i, cancel, progress):
                 if stopped():
@@ -311,13 +401,18 @@ def attach(ctx):
                         "code": "interrupted",
                         "error": "Parent stopped.",
                     }
+                choice, effort, selection = pins[i if team else 0]
                 if choice == "neon":
                     out = neon(
                         goal=goals[i],
                         workdir=cwd,
-                        effort=r["effort"],
+                        effort=effort,
                         read_only=review,
-                        **({"required_files": required[i]} if required else {}),
+                        **(
+                            {"required_files": required[0 if team else i]}
+                            if required
+                            else {}
+                        ),
                         cancel=cancel,
                         progress=progress,
                     )
@@ -326,7 +421,7 @@ def attach(ctx):
                         parent,
                         goals[i],
                         choice,
-                        r["effort"],
+                        effort,
                         selection=selection,
                         cancel=cancel,
                         readers=readers,
@@ -334,18 +429,6 @@ def attach(ctx):
                     )
                 return dict(out, executor=choice, version=r["version"])
 
-            identity = json.dumps(
-                [
-                    selection,
-                    r["effort"],
-                    cwd,
-                    review,
-                    readers,
-                    [g.strip() for g in goals],
-                    *([required] if required else []),
-                ]
-            )
-            token = sha256(identity.encode()).hexdigest()
             try:
                 # Hold a read snapshot until the receipt commits. A concurrent
                 # settings writer can win before this check or after admission,
@@ -361,6 +444,7 @@ def attach(ctx):
                             "lead_effort",
                             "executor",
                             "effort",
+                            "executors",
                         )
                     ):
                         return {
@@ -373,22 +457,16 @@ def attach(ctx):
                         limit,
                         work,
                         scope=scope,
-                        allow_new=not refusal,
+                        refusal=refusal,
+                        charge=lambda: native.charge(parent, len(goals)),
                         principal=(r["lead"], r["lead_effort"], lead),
                         goals=tuple(jobs.public_text(g) for g in goals),
                         titles=tuple(
                             jobs.public_text(label.strip())[:96] for label in labels
                         ),
-                        prefix=antigravity.REVIEW_PROMPT if review else "",
-                        route=dict(
-                            **turn,
-                            lead=_label(lead[1]),
-                            lead_effort=r["lead_effort"],
-                            executor="neon"
-                            if choice == "neon"
-                            else _label(selection[1]),
-                            effort=r["effort"],
-                        ),
+                        prefix=antigravity.REVIEW_PROMPT if review and has_neon else "",
+                        route=route,
+                        assignments=assignments,
                         writer=""
                         if readers or review
                         else str(Path(cwd).resolve())
@@ -397,8 +475,8 @@ def attach(ctx):
                     )
             except ValueError:
                 return {"error": "Queue full or closed. No job admitted."}
-            if origin == "refused":
-                return {"error": refusal}
+            if jid is None:
+                return {"error": origin}
             seconds = min(seconds, 8.0)
         else:
             origin = "join"
@@ -460,7 +538,7 @@ def attach(ctx):
         "hermes_orchestrator",
         {
             "name": "orch_execute",
-            "description": "Start a goal or batch of independent tasks. For running jobs wait again with job_id only, never resubmit. No secrets.",
+            "description": "Single: start a goal or independent tasks. Multiple: send one read-only goal to all selected executors. For running jobs wait again with job_id only, never resubmit. No secrets.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -502,7 +580,7 @@ def attach(ctx):
                     },
                     "read_only": {
                         "type": "boolean",
-                        "description": "Neon only: set true for code review or no-edit tasks. Use project file readers, no shell or writes.",
+                        "description": "Always true in Multiple. In Single, Neon only: set true for reviews or no-edit tasks. Use project file readers, no shell or writes.",
                     },
                 },
                 "additionalProperties": False,

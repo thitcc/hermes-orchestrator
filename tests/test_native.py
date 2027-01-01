@@ -81,6 +81,23 @@ def test_native_worker(tmp_path, monkeypatch):
         reasoning_config={"enabled": True, "effort": "high"},
     )
     try:
+        from agent.subagents import spawn
+
+        def unexpected(*args, **kwargs):
+            pytest.fail("preflight must not build a child or charge the spawn budget")
+
+        with monkeypatch.context() as checks:
+            checks.setattr(spawn, "_build_children", unexpected)
+            checks.setattr(spawn, "_oneshot_spawn_budget", unexpected)
+            checks.setattr(
+                parent, "_fallback_chain", [{"provider": "other", "model": "x"}]
+            )
+            selection = routes.resolve("qwen", "low")
+            assert (
+                native.preflight(parent, "analysis", "qwen", "low", selection) is None
+            )
+            assert not seen
+
         answer = native.execute(parent, "contract-test", "qwen", "low")
         assert answer.get("ok") and "fixture-complete" in answer["output"], (
             answer,
@@ -113,6 +130,101 @@ def test_native_worker(tmp_path, monkeypatch):
         assert parent.reasoning_config["effort"] == "high"
     finally:
         parent.close()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ["provider", "model", "fallback", "missing_policy", "unavailable", "duplicate"],
+)
+def test_native_preflight_rechecks_route_before_build(monkeypatch, failure):
+    from agent.subagents import auto_resume, spawn
+    from agent.subagents import routes as api
+
+    parent = SimpleNamespace(enabled_toolsets=["file"])
+    selection = ("fixture", "demo")
+    args = (parent, "private goal", "fixture/demo", "high")
+    changed = False
+    calls = []
+
+    def resolve(cfg, owner):
+        calls.append((cfg.copy(), owner))
+        creds = cfg.copy()
+        if changed:
+            if failure in ("provider", "model"):
+                creds[failure] = "private replacement"
+            elif failure == "fallback":
+                cfg["fallback_providers"] = [{"provider": "private", "model": "x"}]
+            elif failure == "missing_policy":
+                del cfg["fallback_providers"]
+            elif failure == "unavailable":
+                raise ValueError("private credentials")
+        return api.TaskRoute(creds, cfg)
+
+    def waiting(owner):
+        if changed and failure == "duplicate":
+            return [{"goal": args[1], "subagent_id": "private", "note": "waiting"}]
+        return []
+
+    monkeypatch.setattr(api, "route_for_config", resolve)
+    monkeypatch.setattr(auto_resume, "waiting_entries", waiting)
+    monkeypatch.setattr(
+        spawn, "_build_children", lambda *a, **kw: pytest.fail("unexpected child")
+    )
+    assert native.preflight(*args, selection) is None
+    changed = True
+    result = native.execute(*args, selection=selection, readers=True)
+    error = native.preflight(*args, selection)
+    assert error and "private" not in error and result == {"error": error}
+    cfg = {"model": "demo", "provider": "fixture", "fallback_providers": []}
+    assert calls == [(cfg, parent)] * 3
+
+
+def test_preflight_rejects_missing_or_invalid_pins_before_resolution(monkeypatch):
+    from agent.subagents import routes as api
+
+    def unexpected(*args):
+        pytest.fail("invalid selection reached the credential resolver")
+
+    monkeypatch.setattr(api, "route_for_config", unexpected)
+    parent = SimpleNamespace()
+    for choice, effort, selection in (
+        ("fixture/demo", "high", None),
+        ("fixture/demo", "unknown", ("fixture", "demo")),
+        ("fixture/demo", "high", ("fixture", "other")),
+        ("neon", "high", ("antigravity", "gemini-4-neon")),
+    ):
+        assert native.preflight(parent, "review", choice, effort, selection)
+
+
+@pytest.mark.parametrize("blocked", ["missing", "disabled", "writes_only"])
+def test_native_preflight_needs_an_available_reader(monkeypatch, blocked):
+    from agent.subagents import routes as api
+    from agent.subagents import spawn
+    from tools.registry import registry
+
+    parent = SimpleNamespace(enabled_toolsets=["file"])
+    if blocked == "missing":
+        parent.enabled_toolsets = ["web"]
+    elif blocked == "disabled":
+        parent.disabled_toolsets = ["file"]
+    else:
+        # A non-empty file toolset alone does not guarantee an allowed reader.
+        monkeypatch.setattr(
+            registry,
+            "get_definitions",
+            lambda names, **kw: [
+                {"function": {"name": name}} for name in names if name == "write_file"
+            ],
+        )
+    monkeypatch.setattr(api, "route_for_config", lambda cfg, p: api.TaskRoute(cfg, cfg))
+    monkeypatch.setattr(
+        spawn, "_build_children", lambda *a, **kw: pytest.fail("unexpected child")
+    )
+    args = (parent, "review", "fixture/demo", "high")
+    selection = ("fixture", "demo")
+    error = native.preflight(*args, selection)
+    assert error == "Cannot verify a file reader."
+    assert native.execute(*args, selection=selection, readers=True) == {"error": error}
 
 
 @pytest.fixture

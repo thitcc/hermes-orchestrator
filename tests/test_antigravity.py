@@ -585,6 +585,60 @@ sys.exit(int(scenario in ('nonzero', 'denied_nonzero')))
             self.assertEqual("AGY_CLI_FORCE_FILE_TOKEN_STORAGE" in keys, i > 0)
             self.assertFalse({"SSH_CONNECTION", "GOOGLE_API_KEY"}.intersection(keys))
 
+    def test_multiple_preflight_is_metadata_only_and_execution_rechecks(self):
+        from engine.antigravity import preflight
+
+        self.fixture("headless")
+        with patch.dict(os.environ, SSH_CONNECTION="private", GOOGLE_API_KEY="private"):
+            assert preflight(str(self.project), "high") is None
+        calls = self.calls()
+        assert [args for args, *_ in calls] == [
+            ["login", "--status"],
+            ["login", "--status"],
+            ["models"],
+        ]
+        for index, (_, keys, cwd) in enumerate(calls):
+            assert cwd == str(self.project)
+            assert ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE" in keys) == (index > 0)
+            assert not {"SSH_CONNECTION", "GOOGLE_API_KEY"}.intersection(keys)
+
+        self.fixture("models")
+        assert self.call(read_only=True)["code"] == "model_unavailable"
+        assert [args for args, *_ in self.calls()[3:]] == [
+            ["login", "--status"],
+            ["models"],
+        ]
+
+    def test_multiple_preflight_validates_project_and_effort_before_launch(self):
+        from engine.antigravity import preflight
+
+        cwd = str(self.project)
+        assert preflight(cwd, "high") == "Cannot find agy outside the project."
+        self.fixture()
+        link = self.root / "link"
+        link.symlink_to(self.project)
+        assert preflight(str(link), "high")
+        assert preflight(cwd, "unsupported")
+        (self.project / "agy").symlink_to(self.root / "agy")
+        with patch.dict(os.environ, PATH=cwd):
+            assert preflight(cwd, "high") == "Cannot find agy outside the project."
+        assert not (self.project / "calls").exists()
+
+    def test_multiple_preflight_metadata_refusals_are_bounded_and_safe(self):
+        from engine import antigravity
+
+        cwd = str(self.project)
+        for case in ("auth", "models", "hang_catalog"):
+            with self.subTest(case=case):
+                self.fixture(case)
+                with patch.dict(antigravity._STAGE_TIMEOUTS, {"catalog": 0.25}):
+                    error = antigravity.preflight(cwd, "high")
+                assert error and cwd not in error
+        assert all(args[0] in ("login", "models") for args, *_ in self.calls())
+        with patch.object(antigravity, "_run", side_effect=OSError("private")):
+            error = antigravity.preflight(cwd, "high")
+        assert error and "private" not in error
+
     def test_preflight_blocks_prompt(self):
         for scenario, code in [("auth", "auth"), ("models", "model_unavailable")]:
             with self.subTest(scenario=scenario):

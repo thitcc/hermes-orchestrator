@@ -6,8 +6,8 @@ Use the [Desktop installer](../README.md#install-from-git) for a new setup. Use 
 
 | Component | Access and limits |
 | --- | --- |
-| [Agent](../engine/plugin.py) | Registers `/orch`, two tools, two policy hooks and settings, activity and retention RPCs. It runs with the access Hermes gives plugin code. Switching a chat off stops new delegations, not the plugin itself. |
-| [Native delegation](../engine/native.py) | A single goal can use write tools. Batches restrict tools to file readers. A provider can receive the goal and file content, even if the leader runs locally. The project directory is not a sandbox. |
+| [Agent](../engine/plugin.py) | Registers `/orch`, two tools, three hooks and settings, activity and retention RPCs. It runs with the access Hermes gives plugin code. Switching a chat off stops new delegations, not the plugin itself. |
+| [Native delegation](../engine/native.py) | In Single, a single goal can use write tools. Native batches and Multiple restrict workers to file readers. Each selected provider can receive the goal and file content, even if the leader runs locally. The project directory is not a sandbox. |
 | [Neon](antigravity.md) | Starts `agy` on the backend only for the Neon route. It can edit files and the goal may appear in process arguments. Read-only mode requests restrictions; it is not OS isolation. Skip this dependency if you use only native executors. |
 | [Desktop UI](../desktop/plugin.js) | Runs JavaScript in the app, reads chat and model state, requests session model changes and calls the agent. The UI is shared across profiles in the app; settings belong to the connected profile and chat. |
 
@@ -42,7 +42,7 @@ hermes plugins info hermes-orchestrator
 hermes plugins doctor hermes-orchestrator --ci
 ```
 
-Check the name, version and status. Expect two tools and three hooks in 0.4.2 (two hooks in 0.4.1). For structural validation, `hermes plugins validate` takes the **installed directory path**, not just the plugin name.
+Check the name, version and status. Expect two tools and three hooks since 0.4.2 (two hooks in 0.4.1). For structural validation, `hermes plugins validate` takes the **installed directory path**, not just the plugin name.
 
 ```sh
 hermes plugins enable hermes-orchestrator
@@ -56,7 +56,7 @@ For native Desktop, [the UI-only Git source](../README.md#agent-already-installe
 
 1. Open that exact commit on GitHub and download the raw `desktop/plugin.js` file. Compare it with the installed agent’s `desktop/plugin.js` if available.
 2. In native Desktop, choose **Open Desktop plugins folder**. For a new standalone installation, create `hermes-orchestrator` there and put `plugin.js` inside. Do not overwrite a folder managed by a local agent package.
-3. Run **Reload desktop plugins**, enable the UI and check that its model pair agrees with `/orch status`. If either component failed to install, use commands only until the pair matches.
+3. Run **Reload desktop plugins**, enable the UI and check that the mode, models and efforts agree with `/orch status`. Older UIs cannot show a Multiple selection. If either component failed to install, use commands only until the revisions match.
 
 A local unified installation gets its UI from the agent package. The browser Webapp loads plugins from its host, not from a folder on the browser machine.
 

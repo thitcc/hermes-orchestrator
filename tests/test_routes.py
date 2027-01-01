@@ -5,6 +5,202 @@ from contextlib import closing
 
 import pytest
 
+MULTIPLE = [
+    {"executor": "neon", "effort": "xhigh"},
+    {"executor": "astra", "effort": "low"},
+]
+
+
+def test_multiple_rejects_invalid_routes_atomically_even_before_enable(tmp_path):
+    from engine import routes
+
+    db = tmp_path / "prefs"
+    saved = routes.update(db, "a", 0, {"executors": MULTIPLE})
+    opts = routes.catalog()
+    opts["custom:two/Qwen4"] = {
+        "provider": "custom:two",
+        "model": "Qwen4",
+        "efforts": ["low"],
+    }
+    first = MULTIPLE[0]
+    for invalid in (
+        None,
+        {},
+        tuple(MULTIPLE),
+        [first],
+        [first, "astra"],
+        [first, {"executor": "astra"}],
+        [first, dict(MULTIPLE[1], model="override")],
+        [first, {"executor": [], "effort": "low"}],
+        [first, {"executor": "astra", "effort": None}],
+        [first, {"executor": "astra", "effort": "minimal"}],
+        [first, {"executor": "custom:studio/qwen4-demo", "effort": "low"}],
+        [first, {"executor": "qwen", "effort": "low"}],
+        [first, {"executor": "neon", "effort": "low"}],
+        [MULTIPLE[1], {"executor": "/".join(routes.MODELS["astra"]), "effort": "max"}],
+    ):
+        with pytest.raises(routes.RouteError):
+            routes.update(
+                db, "a", 1, {"executors": invalid, "hidden": True}, options=opts
+            )
+        assert routes.read(db, "a") == saved
+
+
+def test_aliases_and_exact_pins_round_trip_in_catalog_form(tmp_path):
+    from engine import routes
+
+    db = tmp_path / "prefs"
+    astra, opus = ("/".join(routes.MODELS[k]) for k in ("astra", "opus"))
+    selected = [
+        {"executor": astra, "effort": "xhigh"},
+        {"executor": opus, "effort": "low"},
+        {"executor": "anthropic/claude-opus-5-6[1m]", "effort": "medium"},
+        {"executor": "qwen", "effort": "none"},
+    ]
+    saved = routes.update(
+        db,
+        "a",
+        0,
+        {"enabled": True, "lead": astra, "executor": opus, "executors": selected},
+    )
+    assert saved["lead"] == "astra" and saved["executor"] == "opus"
+    assert saved["executors"] == [
+        {"executor": "astra", "effort": "xhigh"},
+        {"executor": "opus", "effort": "low"},
+        selected[2],
+        {"executor": "custom:studio/Qwen4-Demo", "effort": "none"},
+    ]
+    assert selected[0]["executor"] == astra and selected[-1]["executor"] == "qwen"
+    assert routes.read(db, "a") == saved
+
+
+def test_multiple_ignores_stale_single_until_switch_and_rechecks_each_worker(tmp_path):
+    from engine import routes
+
+    db = tmp_path / "prefs"
+    routes.update(db, "a", 0, {"executor": "opus"})
+    opts = routes.catalog()
+    del opts[routes.key("opus", opts)]
+    saved = routes.update(
+        db, "a", 1, {"enabled": True, "executors": MULTIPLE}, options=opts
+    )
+    assert saved["executor"] == "opus" and saved["enabled"]
+    with pytest.raises(routes.RouteError, match="executor"):
+        routes.update(db, "a", 2, {"executors": []}, options=opts)
+    opts[routes.key("astra", opts)]["efforts"] = ["high", "medium"]
+    for change in ({"lead_effort": "medium"}, {"enabled": True}):
+        with pytest.raises(routes.RouteError, match="executor effort"):
+            routes.update(db, "a", 2, change, options=opts)
+        assert routes.read(db, "a") == saved
+    disabled = routes.update(db, "a", 2, {"enabled": False}, options={})
+    assert disabled["executors"] == MULTIPLE and not disabled["enabled"]
+    with pytest.raises(routes.RouteError):
+        routes.update(db, "a", 3, {"enabled": True}, options=opts)
+    routes.update(db, "a", 3, {"lead_effort": "medium"}, options=opts)
+    fixed = [MULTIPLE[0], dict(MULTIPLE[1], effort="high")]
+    repaired = routes.update(
+        db, "a", 4, {"enabled": True, "executors": fixed}, options=opts
+    )
+    assert repaired["executors"] == fixed and repaired["lead_effort"] == "medium"
+    single = routes.update(
+        db, "a", 5, {"executors": [], "executor": "neon"}, options=opts
+    )
+    assert single["enabled"] and single["executors"] == []
+    assert routes.read(db, "a") == single
+
+
+def test_legacy_qwen_only_requires_repair_when_selected(tmp_path):
+    from engine import routes
+
+    db = tmp_path / "prefs"
+    with closing(sqlite3.connect(db)) as con, con:
+        routes.load(con, "a")
+        con.execute(
+            "INSERT INTO preferences VALUES(?,?,?)",
+            ("a", 1, json.dumps(dict(routes.DEFAULT, executor="qwen", enabled=True))),
+        )
+    saved = routes.update(db, "a", 1, {"enabled": True, "executors": MULTIPLE})
+    assert saved["enabled"] and saved["executor"] == "qwen"
+    assert routes.read(db, "a") == saved
+    with pytest.raises(routes.RouteError, match="provider/model"):
+        routes.update(db, "a", 2, {"executors": []})
+    fixed = routes.update(db, "a", 2, {"executors": [], "executor": "neon"})
+    assert fixed["enabled"] and fixed["executor"] == "neon"
+
+
+def test_stored_unpinned_worker_cannot_silently_follow_a_new_endpoint(tmp_path):
+    from engine import routes
+
+    db = tmp_path / "prefs"
+    routes.update(db, "a", 0, {"enabled": True, "executors": MULTIPLE})
+    with closing(sqlite3.connect(db)) as con, con:
+        raw = con.execute("SELECT prefs FROM multiple_executors").fetchone()[0]
+        extra = json.loads(raw)
+        extra["executors"][1]["executor"] = "qwen"
+        con.execute("UPDATE multiple_executors SET prefs=?", (json.dumps(extra),))
+    before = routes.read(db, "a")
+    assert not before["enabled"]
+    with pytest.raises(routes.RouteError, match="provider/model"):
+        routes.update(db, "a", 1, {"enabled": True})
+    assert routes.read(db, "a") == before
+    fixed = routes.update(db, "a", 1, {"enabled": True, "executors": MULTIPLE})
+    assert fixed["enabled"] and fixed["executors"] == MULTIPLE
+
+
+@pytest.mark.parametrize("writes_policy", [True, False])
+def test_multiple_is_version_bound_and_disabled_on_downgrade(tmp_path, writes_policy):
+    from engine import routes
+
+    db = tmp_path / "prefs"
+    routes.update(db, "a", 0, {"executor": "opus", "effort": "medium", "hidden": True})
+    saved = routes.update(
+        db, "a", 1, {"enabled": True, "floating": True, "executors": MULTIPLE}
+    )
+    assert saved["executors"] == MULTIPLE and saved["enabled"] and saved["floating"]
+    assert saved["executor"] == "opus" and saved["effort"] == "medium"
+    assert routes.read(db, "a") == saved
+    assert routes.read(db, "b")["executors"] == []
+    with closing(sqlite3.connect(db)) as con, con:
+        assert routes.load(con, "a")[1]["executors"] == MULTIPLE
+        for table in ("preferences", "policy"):
+            ver, raw = con.execute(f"SELECT ver,prefs FROM {table}").fetchone()
+            old = json.loads(raw)
+            assert ver == 2 and set(old) == set(routes.DEFAULT)
+            assert not old["enabled"] and not old["floating"]
+        # Older writers know nothing about the new table and leave it behind.
+        edit = json.dumps(dict(routes.DEFAULT, enabled=True, effort="low"))
+        con.execute("UPDATE preferences SET ver=3,prefs=?", (edit,))
+        if writes_policy:
+            con.execute("UPDATE policy SET ver=3,prefs=?", (edit,))
+    with pytest.raises(routes.SettingsConflict):
+        routes.update(db, "a", 2, {"executors": MULTIPLE})
+    current = routes.read(db, "a")
+    assert current["hidden"] and current["enabled"] and current["effort"] == "low"
+    assert current["executors"] == []
+    assert routes.update(db, "a", 3, {"text": False})["executors"] == []
+
+
+def test_single_exposes_empty_executors_without_extending_legacy_json(tmp_path):
+    from engine import routes
+
+    db = tmp_path / "prefs"
+    assert "executors" not in routes.DEFAULT
+    assert routes.read(db, "a")["executors"] == []
+    with closing(sqlite3.connect(db)) as con, con:
+        con.execute(
+            "INSERT INTO preferences VALUES(?,?,?)",
+            ("a", 1, json.dumps(dict(routes.DEFAULT, enabled=True))),
+        )
+        assert routes.load(con, "a")[1]["executors"] == []
+    saved = routes.update(db, "a", 1, {"hidden": True})
+    assert saved["enabled"] and saved["executors"] == []
+    assert routes.read(db, "a") == saved
+    with closing(sqlite3.connect(db)) as con:
+        for (prefs,) in con.execute(
+            "SELECT prefs FROM preferences UNION ALL SELECT prefs FROM policy"
+        ):
+            assert set(json.loads(prefs)) == set(routes.DEFAULT)
+
 
 def test_route(tmp_path):
     from engine import routes as r

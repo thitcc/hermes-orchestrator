@@ -434,6 +434,99 @@ function mixed() {
   return snapshot(job, { elapsed_ms: 321000 });
 }
 
+test("Multiple keeps provider and effort attached to each answer", async ({
+  page,
+}) => {
+  const job = batch();
+  job.executor = "Multiple";
+  delete job.effort;
+  job.items = ["subscription", "anthropic", "antigravity"].map(
+    (provider, i) => ({
+      ...task(i, "completed", i === 2 ? "Gemini 4 Neon" : "Claude Opus 5.6"),
+      route: {
+        provider,
+        executor: i === 2 ? "neon" : "opus",
+        model: i === 2 ? "gemini-4-neon" : "claude-opus-5-6",
+        effort: i ? "medium" : "high",
+      },
+    }),
+  );
+  job.total = job.completed = job.items.length;
+  job.state = "complete";
+  const { errors } = await mount(
+    page,
+    [snapshot(job)],
+    (_, p) => {
+      if (p.action === "detail")
+        return { output: `Answer ${p.index}`, events: [] };
+    },
+    modern,
+  );
+  await press(bar(page));
+  const rows = page.locator(".ho-task");
+  await expect(rows.first()).toContainText("subscription · High");
+  await expect(rows.nth(1)).toContainText("anthropic · Medium");
+  await press(rows.nth(1));
+  const detail = page.locator(".ho-detail");
+  await expect(detail).toContainText("Answer 1");
+  await expect(detail).toContainText("claude-opus-5-6 · anthropic · Medium");
+  await press(rows.last());
+  await expect(detail).toContainText("Answer 2");
+  await expect(detail).toContainText("gemini-4-neon · antigravity · Medium");
+  await expect(detail).not.toContainText("Answer 1");
+  await press(action(page, "View activity"));
+  await expect(detail).toContainText("Antigravity CLI · Activity");
+  expect(errors).toEqual([]);
+});
+
+test("Multiple distinguishes full model IDs behind identical truncated titles", async ({
+  page,
+}) => {
+  const job = batch();
+  job.executor = "Multiple";
+  delete job.effort;
+  const title = "research-".padEnd(96, "x");
+  job.items = ["alpha", "beta"].map((suffix, i) => {
+    const model = `${title}-${suffix}`;
+    return {
+      ...task(i, "completed", title),
+      route: {
+        provider: "custom:studio",
+        executor: `custom:studio/${model}`,
+        model,
+        effort: "high",
+      },
+    };
+  });
+  job.total = job.completed = job.items.length;
+  job.state = "complete";
+  const { errors } = await mount(
+    page,
+    [snapshot(job, { queued_initial: 0 })],
+    (_, p) => {
+      if (p.action === "detail") return { output: `Answer ${p.index}` };
+    },
+    modern,
+  );
+  await press(bar(page));
+  for (const { index, route } of job.items) {
+    const row = page.locator(".ho-task").nth(index);
+    const identity = `${route.model} · custom:studio · High`;
+    await expect(row).toHaveAccessibleName(`${identity} · Completed`);
+    await expect(row.getByTitle(identity, { exact: true })).toBeVisible();
+    await press(row);
+    const detail = page.locator(".ho-detail");
+    await expect(detail).toContainText(`Answer ${index}`);
+    const label = detail.getByText(identity, { exact: true });
+    await expect(label).toBeVisible();
+    expect(await label.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+      true,
+    );
+  }
+  await capture(page, "full-model");
+  expect(errors).toEqual([]);
+});
+
 test("show measured outcomes and initial queue without counting warnings as successes", async ({
   page,
 }) => {

@@ -11,6 +11,7 @@ from tools.registry import registry
 
 
 def test_plugin_rpc(tmp_path, monkeypatch):
+    from gateway import run_api
     from gateway.config import GatewayConfig, Platform
     from gateway.owner_identity import principal_subject
     from gateway.session import SessionSource, SessionStore, build_session_key
@@ -60,6 +61,18 @@ def test_plugin_rpc(tmp_path, monkeypatch):
             )
             auth.persistence.sessions.create(NewSession(session_id=sid, source="local"))
             auth.sessions[sid] = LiveSession(source, sid)
+        monkeypatch.setattr(run_api, "_ACTIVE_RUNNER", runner)
+        first, second, other = [], [], []
+        for sid, frames in ((A, first), (A, second), (B, other)):
+            auth.sessions[sid].event_stream.observers.add(frames.append)
+
+        def updates(frames):
+            return [
+                (frame["params"]["session_id"], frame["params"]["payload"])
+                for frame in frames
+                if frame["params"]["type"] == "plugin.hermes-orchestrator.changed"
+            ]
+
         owner = AuthorityConnection(auth, object(), {"user_id": "owner"})
         reader = AuthorityConnection(
             auth, object(), {"user_id": "owner", "capabilities": ["session:read"]}
@@ -159,6 +172,10 @@ def test_plugin_rpc(tmp_path, monkeypatch):
             assert "error" in await select(
                 owner, A, version=0, changes={"lead": "opus"}
             )
+            # Only successful writes invalidate attached viewers, never reads,
+            # stale edits or activity in a different conversation.
+            assert updates(first) == updates(second) == [(A, {"version": 1})]
+            assert updates(other) == [(B, {"version": 1})]
             for sid, agent in [(B, "astra"), (A, "neon")]:
                 key = build_session_key(auth.sessions[sid].source)
                 toks = set_session_vars(

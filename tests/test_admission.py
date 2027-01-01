@@ -5,6 +5,8 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from threading import Barrier, Event
 
+import pytest
+
 from engine.jobs import Supervisor
 
 
@@ -77,6 +79,37 @@ def test_concurrent_retries_have_one_owner(tmp_path):
         pool for pool, (_, kind) in zip(pools, receipts, strict=True) if kind == "new"
     )
     assert owner.get("chat", receipts[0][0], 5)["ok"]
+
+
+def test_receipt_contention_precedes_budget_charge(tmp_path, monkeypatch):
+    path = tmp_path / "receipts"
+    pool = Supervisor(path)
+    connect = sqlite3.connect
+    charges = []
+
+    def submit(scope, charge):
+        return pool.submit(
+            "chat", "task", 1, 1, lambda *_: {"ok": True}, scope=scope, charge=charge
+        )
+
+    jid, _ = submit("old", None)
+    assert pool.get("chat", jid, 5)["ok"]
+    with closing(connect(path)) as reader:
+        reader.execute("BEGIN")
+        assert reader.execute("SELECT token FROM receipts").fetchall() == [("task",)]
+        with monkeypatch.context() as patch:
+            patch.setattr(sqlite3, "connect", lambda p: connect(p, timeout=0))
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                submit("new", lambda: charges.append(1))
+        assert not charges
+        reader.rollback()
+        assert submit("new", lambda: "exhausted") == (None, "exhausted")
+        assert reader.execute("SELECT token,id FROM receipts").fetchall() == [
+            ("task", jid)
+        ]
+        assert reader.execute("SELECT id FROM requests").fetchall() == [(jid,)]
+    new, origin = submit("new", lambda: charges.append(1))
+    assert origin == "new" and pool.get("chat", new, 5)["ok"] and charges == [1]
 
 
 def test_supervisor_lock_consumes_wait_window(tmp_path, monkeypatch):

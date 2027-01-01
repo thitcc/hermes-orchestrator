@@ -7,7 +7,7 @@ from contextvars import ContextVar
 from dataclasses import replace
 from threading import Event, Lock, Thread
 
-from .routes import ceiling, resolve
+from .routes import NATIVE_EFFORTS, ceiling, key, resolve
 
 _BUILD = Lock()  # Core child construction is not thread safe.
 
@@ -68,7 +68,7 @@ def matches(agent, choice, effort, route=None):
     )
 
 
-def admission(parent, count, limit):
+def admission(parent, limit):
     """Return the checked concurrency limit and any refusal for new work."""
     from agent.subagents import spawn as api
     from tools.context import host_feature_refusal, is_interrupted
@@ -89,7 +89,14 @@ def admission(parent, count, limit):
             0,
             "Delegation limits unavailable. Check Hermes configuration. No task sent.",
         )
-    return limit, api._oneshot_spawn_budget(parent, count)
+    return limit, None
+
+
+def charge(parent, count):
+    """Only the owner of a new receipt consumes the host's one-shot budget."""
+    from agent.subagents import spawn as api
+
+    return api._oneshot_spawn_budget(parent, count)
 
 
 def _observe(child, progress):
@@ -123,6 +130,75 @@ def _observe(child, progress):
     return relay
 
 
+def _has_reader(parent, cap):
+    from agent.subagents.toolsets import _resolve_child_toolsets
+    from tools.schemas import registry
+    from tools.toolsets import _select_tool_names
+
+    # A file-only cap makes this a leaf. Apply the host's parent intersection
+    # and denies, but never count inherited MCP tools or write-only schemas.
+    enabled, disabled = _resolve_child_toolsets(parent, cap, "leaf")
+    if "file" not in enabled:
+        return False
+    names = _select_tool_names(cap, disabled, quiet_mode=True) & _READERS
+    return bool(registry.get_definitions(names, quiet=True))
+
+
+def _checked_route(parent, tasks, choice, effort, selection, *, readers):
+    if not selection:
+        return None, "Executor not available. Check /orch models."
+    try:
+        from agent.subagents.auto_resume import refuse_waiting_duplicates
+        from agent.subagents.routes import route_for_config
+
+        provider, model = selection
+        cfg = {"model": model, "provider": provider, "fallback_providers": []}
+        if readers:
+            # The caller already checked this entry in the full catalog. Bind
+            # aliases to that same pin without rebuilding the picker per worker.
+            pin = provider + "/" + model
+            if (
+                not provider
+                or not model
+                or provider == "antigravity"
+                or effort not in ("default", *NATIVE_EFFORTS)
+                or key(choice, {pin: cfg}) != pin
+            ):
+                return None, "Refused an unexpected route."
+        route = replace(
+            route_for_config(cfg, parent),
+            reasoning_effort=None if effort == "default" else effort,
+        )
+        # An explicit [] disables startup fallback and parent-chain inheritance.
+        # Only a built child can confirm its actual chain and effective effort.
+        if (
+            route.error
+            or route.profile_home is not None
+            or route.creds.get("provider") != provider
+            or route.creds.get("model") != model
+            or route.routing_cfg.get("fallback_providers") != []
+        ):
+            return None, "Refused an unexpected route."
+        if readers:
+            route = replace(route, toolsets=["file"])
+            if not _has_reader(parent, route.toolsets):
+                return None, "Cannot verify a file reader."
+        routes = refuse_waiting_duplicates(tasks, [route], parent)
+        if routes[0].error:
+            return None, "Pending duplicate task."
+        return routes, None
+    except Exception:  # noqa: BLE001 - resolver errors can include credentials
+        return None, "Cannot verify the native executor. Check /orch models."
+
+
+def preflight(parent, goal, choice, effort, selection) -> str | None:
+    """Use the caller's catalog selection; never retain credentials for dispatch."""
+    _, error = _checked_route(
+        parent, [{"goal": goal}], choice, effort, selection, readers=True
+    )
+    return error
+
+
 def execute(
     parent,
     goal,
@@ -135,26 +211,15 @@ def execute(
     progress=None,
 ):
     from agent.subagents import spawn as api
-    from agent.subagents.auto_resume import refuse_waiting_duplicates
-    from agent.subagents.routes import route_for_config
 
     selection = selection or resolve(choice)
-    if not selection:
-        return {"error": "Executor not available. Check /orch models."}
-    provider, model = selection
-    cfg = {"model": model, "provider": provider, "fallback_providers": []}
-    route = replace(
-        route_for_config(cfg, parent),
-        reasoning_effort=None if effort == "default" else effort,
-    )
-    if readers:
-        route = replace(route, toolsets=["file"])
-    if route.creds.get("provider") != provider or route.creds.get("model") != model:
-        return {"error": "Refused an unexpected route."}
     tasks = [{"goal": goal}]
-    routes = refuse_waiting_duplicates(tasks, [route], parent)
-    if routes[0].error:
-        return {"error": "Pending duplicate task."}
+    routes, error = _checked_route(
+        parent, tasks, choice, effort, selection, readers=readers
+    )
+    if error:
+        return {"error": error}
+    provider, model = selection
     _, ui, transport, record, _ = api._capture_origin()
     with _BUILD:
         if cancel and cancel.is_set():

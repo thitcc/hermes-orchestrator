@@ -27,6 +27,10 @@ def backend(xml):
         "test_native_worker",
         "test_incomplete_exit_is_not_success",
         "test_guardrail_halt_only_fails_its_worker",
+        "test_multiple_one_goal_per_route",
+        "test_multiple_refuses_before_any_worker",
+        "test_multiple_preflight_respects_receipts_and_limits",
+        "test_multiple_concurrent_retries_charge_once",
         "test_batch_wait_rejoin",
         "test_route_commands",
         "test_wait_yields_before_either_host_deadline",
@@ -42,12 +46,17 @@ def backend(xml):
 
 CHROMIUM_CONTRACTS = {
     "activity.spec.cjs": (
+        "Multiple keeps provider and effort attached to each answer",
+        "Multiple distinguishes full model IDs behind identical truncated titles",
         "scope cancellation to one live batch; a request is not a terminal outcome",
         "turning off or hiding the trigger preserves live supervision and queued task stops",
         "Taskbar visibility preserves live supervision and hides only the requested states",
         "do not leak a stale session's pending preference, detail or stop confirmation into the next composer",
     ),
     "control.spec.cjs": (
+        "Multiple keeps independent efforts, ordered providers and the last route when removing",
+        "Single closes its stale model picker when another client switches to Multiple",
+        "Multiple does not predict a queue or offer a reset when limits are unavailable",
         "Off and Default are distinct; only leader effort switches the chat model",
         "unavailable saved effort needs explicit repair before switching the chat",
         "parallel limit saves per chat, honors the ceiling and returns to inheritance",
