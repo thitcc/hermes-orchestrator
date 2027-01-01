@@ -192,6 +192,48 @@ def test_batch_wait_rejoin(session, monkeypatch):
     assert "error" in call(tasks=["same", "same"])
 
 
+def test_guardrail_halt_only_fails_its_worker(session, monkeypatch):
+    from agent.subagents import routes as api
+    from agent.subagents import spawn
+
+    change, call, hooks, parent, _ = session
+    change(enabled=True, executor="astra", children=2)
+    end = hooks["on_session_end"]
+
+    def build(tasks, *a, **kw):
+        child = NS(
+            provider=parent.provider,
+            model=parent.model,
+            reasoning_config=parent.reasoning_config,
+            session_id=tasks[0]["goal"],
+            tools=[{"function": {"name": "read_file"}}],
+        )
+        return [(0, {}, child)], None
+
+    def run(index, goal, *, child, **kw):
+        # The host can rotate the child's session during compaction.
+        child.session_id += "-current"
+        end(
+            session_id="halt-current", turn_exit_reason="guardrail_halt", completed=True
+        )
+        return {
+            "status": "completed",
+            "exit_reason": "completed",
+            "summary": "private partial" if goal == "halt" else "guardrail_halt",
+        }
+
+    monkeypatch.setattr(api, "route_for_config", lambda cfg, p: api.TaskRoute(cfg, cfg))
+    monkeypatch.setattr(spawn, "_build_children", build)
+    monkeypatch.setattr(spawn, "_run_single_child", run)
+    result = call(tasks=["halt", "normal"])
+    assert result["ok"] is False and result["completed"] == 2
+    stopped, normal = result["results"]
+    assert stopped["code"] == "failed" and "private" not in str(stopped)
+    assert normal["ok"] and normal["output"] == "guardrail_halt"
+    counts = result["summary"]["counts"]
+    assert counts["failed"] == counts["completed"] == 1
+
+
 def test_validation_cleanup(session, monkeypatch):
     from agent.subagents import spawn
 

@@ -50,6 +50,10 @@ Para reproduzir uma execução, use o commit informado no resumo do job `resolve
 3. Em um projeto descartável, teste Neon em revisão e em edição. Confira os arquivos antes e depois e valide uma execução acima do prazo da ferramenta. Distinguir uma CLI de teste de uma tarefa com inferência real. Exercite também a falta de permissão, saída inválida e inatividade.
 4. Abra preferências de 0.1.4 com a nova versão, confirme visibilidade e limite herdado, depois reverta e retorne. Uma rota sem representação antiga não pode ativar outro provedor. Um recibo incerto não deve relançar o trabalho.
 
+## Regressões da 0.4.2
+
+Em um gateway descartável, configure `tool_loop_guardrails.hard_stop_enabled: true` e `tool_loop_guardrails.hard_stop_after.same_tool_failure: 3`. Em paralelo com uma resposta normal, faça o outro executor pedir três leituras de arquivos inexistentes distintos. Repita com `delegation.max_iterations` em 3 e em 4 para provocar a parada na última chamada e antes do limite. Confira `ok=false`, `completed=2`, um sucesso e uma falha no resultado, em `/orch jobs` e no painel. Nenhum executor deve ser relançado.
+
 ## Regressões da 0.4.1
 
 - Em `test_dispatch.py`, compare configuração ausente, leitura sem recuperação e última cópia válida. Com limite dois e três tarefas, a falha sem recuperação não cria recibo nem inicia executores. Após a recuperação, o mesmo pedido deve ser novo e começar com uma tarefa na fila.

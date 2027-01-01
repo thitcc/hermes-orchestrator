@@ -34,6 +34,7 @@ def test_native_worker(tmp_path, monkeypatch):
     seen = []
 
     restricted = []
+    halt = False
 
     def no_inference(self, *a, **kw):
         if seen:
@@ -59,6 +60,11 @@ def test_native_worker(tmp_path, monkeypatch):
                 self.base_url,
             )
         )
+        if halt:
+            # Run in the host's child thread, not in the submitting thread.
+            native.observe_end(
+                session_id=self.session_id, turn_exit_reason="guardrail_halt"
+            )
         return {"completed": True, "final_response": "fixture-complete", "messages": []}
 
     monkeypatch.setattr(AIAgent, "run_conversation", no_inference)
@@ -88,6 +94,10 @@ def test_native_worker(tmp_path, monkeypatch):
         names, sid, deny, allow = restricted[0]
         assert names == {"read_file", "search_files"} and deny and not allow
         assert not native.reader_denied(sid, "write_file")
+        halt = True
+        stopped = native.execute(parent, "halted", "qwen", "low")
+        assert not stopped["ok"] and stopped["code"] == "failed"
+        halt = False
         for level, expected in (
             ("xhigh", {"enabled": True, "effort": "xhigh"}),
             ("none", {"enabled": False}),
@@ -132,8 +142,16 @@ def run_with_cancel(monkeypatch):
 
 
 def test_cancel_check_overtaken_by_completion(monkeypatch, run_with_cancel):
-    ended, checking = Event(), Event()
-    monkeypatch.setattr(native, "Event", lambda: ended)
+    checking = Event()
+    polled = []
+
+    class ObservedEvent(Event):
+        def wait(self, timeout=None):
+            # Observe the watcher's own event without aliasing unrelated flags.
+            polled.append(self)
+            return super().wait(timeout)
+
+    monkeypatch.setattr(native, "Event", ObservedEvent)
     watchers, checks, stops = [], [], []
     caller = current_thread()
 
@@ -143,7 +161,7 @@ def test_cancel_check_overtaken_by_completion(monkeypatch, run_with_cancel):
         # Suspend the watcher after the poll timeout until execute's finally.
         watchers.append(current_thread())
         checking.set()
-        checks.append(ended.wait(3))
+        checks.append(polled[-1].wait(3))
         return True
 
     def run(*args, **kwargs):
@@ -211,6 +229,21 @@ def test_native_terminal_cause(run_with_cancel, status, requested, expected):
     out = run_with_cancel(cancel, run, lambda *a: sent.set())
     assert not out["ok"] and out.get("code") == expected
     assert "private" not in str(out)
+
+
+def test_incomplete_exit_is_not_success(run_with_cancel):
+    def partial(*a, **kw):
+        return {
+            "status": "completed",
+            "exit_reason": "incomplete",
+            "truncated": False,
+            "summary": "private partial answer",
+        }
+
+    result = run_with_cancel(Event(), partial, lambda *a: None)
+    assert result["ok"] is False and result["code"] == "failed"
+    assert "output" not in result and "private" not in str(result)
+    assert "truncated" not in result
 
 
 def test_off_requires_explicit_disable_not_a_missing_or_stale_effort():

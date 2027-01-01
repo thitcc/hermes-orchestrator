@@ -25,6 +25,8 @@ def backend(xml):
         "test_shortened_output_distinguishes_adapter_from_executor",
         "test_supervisor_lock_consumes_wait_window",
         "test_native_worker",
+        "test_incomplete_exit_is_not_success",
+        "test_guardrail_halt_only_fails_its_worker",
         "test_batch_wait_rejoin",
         "test_route_commands",
         "test_wait_yields_before_either_host_deadline",

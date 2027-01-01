@@ -119,7 +119,7 @@ def test_plugin_rpc(tmp_path, monkeypatch):
                 p for p in mgr.list_plugins() if p["name"] == "hermes-orchestrator"
             )
             assert entry["enabled"] and not entry["error"]
-            assert (entry["commands"], entry["tools"], entry["hooks"]) == (1, 2, 2)
+            assert (entry["commands"], entry["tools"], entry["hooks"]) == (1, 2, 3)
             assert callable(plugins.get_plugin_command_handler("orch"))
             catalog = await select(owner, A, catalog=True)
             # The Desktop must not switch to an inferred endpoint before saving.
