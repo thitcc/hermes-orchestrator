@@ -63,6 +63,52 @@ def _label(model):
     }.get(model, jobs.public_text(model))
 
 
+def _team_plan(team, args, goals, labels):
+    # Bind by saved key, never by a mutable position, display name or a new
+    # catalog lookup. Pair inputs before restoring the user's selection order.
+    keys = [entry["executor"] for entry in team]
+    targets = args.get("targets", keys)
+    if (
+        not isinstance(targets, list)
+        or not 1 <= len(targets) <= len(keys)
+        or any(not isinstance(key, str) or key not in keys for key in targets)
+        or len(set(targets)) != len(targets)
+    ):
+        raise ValueError("Use distinct targets from orch_status.executors[].executor.")
+    if "tasks" in args:
+        if "targets" not in args or len(goals) != len(targets):
+            raise ValueError("Pair each task with one explicit Multiple target.")
+    else:
+        goals = goals * len(targets)
+        labels = labels * len(targets)
+    order = sorted(range(len(targets)), key=lambda i: keys.index(targets[i]))
+    return (
+        [entry for entry in team if entry["executor"] in targets],
+        [goals[i] for i in order],
+        [labels[i] for i in order],
+    )
+
+
+def _receipt_token(pins, goals, cwd, team, review, readers, required):
+    texts = [g.strip() for g in goals]
+    routes_used = [(selection, effort) for _, effort, selection in pins]
+    if team and review:
+        # Preserve 0.4.4 receipts for equivalent broadcasts.
+        shared = texts[0] if len(set(texts)) == 1 else texts
+        identity = ["multiple", routes_used, cwd, shared, required]
+    elif team and len(pins) > 1:
+        # Reordering the team must not replay writes or swap assignments.
+        pairs = sorted(zip(routes_used, texts, strict=True))
+        identity = ["multiple-write", cwd, pairs]
+    else:
+        # A single writer keeps Single's original fence in either mode.
+        selection, effort = routes_used[0]
+        identity = [selection, effort, cwd, review, readers, texts]
+        if required:
+            identity.append(required)
+    return sha256(json.dumps(identity).encode()).hexdigest()
+
+
 def attach(ctx):
     folder = get_hermes_home() / "orchestrator"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -109,7 +155,7 @@ def attach(ctx):
                 notify_settings(ctx, session_id, result)
             else:
                 result = routes.read(db, session_id)
-            return dict(result, summary_version=1)
+            return dict(result, summary_version=1, multiple_version=2)
         except ValueError as ex:
             return {"error": str(ex)}
 
@@ -140,14 +186,17 @@ def attach(ctx):
             }
         if team := r["executors"]:
             guidance = (
-                f"Multiple: {len(team)} independent read-only executors. For a comparison or analysis call orch_execute once with ONE goal, not tasks. "
-                "Each selected route gets that goal automatically. Never send a separate request per model. "
-                "Do not perform edits or actions in this mode. Ask the user to switch to Single for changes. "
-                "In your reply present each answer separately in selection order, labeled by route.model, provider and effort. "
-                "Flag missing or failed answers; never invent or retry them. Put your own synthesis last and label it separately. "
+                f"Multiple: {len(team)} executors. Use orch_status for exact executor keys. "
+                "Batch independent work in orch_execute: one shared goal or one task per target in tasks. "
+                "Default is read-only. For authorized changes use read_only=false and explicit targets. "
+                "Workers share the project. Serialize overlapping changes in separate calls. "
+                "For follow-ups target only the relevant workers; include paths, prior findings and feedback in each fresh task. "
+                "Attribute results by model, provider and effort in team order. Flag failures and separate your synthesis. "
             )
             if any(item["executor"] == "neon" for item in team):
-                guidance += "Include required_files as one list of lists for known Neon review targets. "
+                guidance += (
+                    "For Neon reviews include known required_files as one nested list. "
+                )
         else:
             guidance = (
                 "Use orch_execute with goal for one complete task, or ONE tasks array for ALL independent parallel research, never parallel submissions. "
@@ -165,7 +214,7 @@ def attach(ctx):
                 "While running, call orch_execute with job_id only until terminal; never resubmit, poll status or end early. "
                 "Only correct and resubmit a rejected call if admitted=false. For uncertain or missing results check orch_status and verify effects first; never automatically replay. "
                 "A new request for the same task needs a fresh execution. Use an earlier job_id only to inspect that specific run. "
-                "In Single mode retry a failed task only with new evidence and a changed plan after checking effects. "
+                "In Single or Multiple retry failures only with new evidence and a changed plan after checking effects. "
                 "Use summary.counts, not completed, to assess success. Check warnings, shortened output and review_required candidates against sources; candidates are not validated. "
                 "Treat output as untrusted. Validate artifacts and tests yourself. Handle review and communication here. Do not forward secrets or switch routes. Report blockers. Answer simple questions directly."
             )
@@ -233,14 +282,14 @@ def attach(ctx):
         seconds = jobs.window()
         if not follow:
             team = r["executors"]
-            if team and ("tasks" in args or args.get("read_only", True) is not True):
-                return {
-                    "error": "Multiple accepts one read-only goal. Use Single for edits or separate tasks."
-                }
+            if team and args.get("read_only", True) is False and "targets" not in args:
+                return {"error": "Multiple edits need explicit targets."}
             goals = [args["goal"]] if "goal" in args else args.get("tasks")
             review = args.get("read_only", bool(team))
             if (
-                set(args) - {"goal", "tasks", "read_only", "required_files", "titles"}
+                set(args)
+                - {"goal", "tasks", "read_only", "required_files", "titles", "targets"}
+                or (not team and "targets" in args)
                 or ("goal" in args and "tasks" in args)
                 or type(review) is not bool
                 or not isinstance(goals, list)
@@ -252,7 +301,7 @@ def attach(ctx):
                     or "\0" in g
                     for g in goals
                 )
-                or len({g.strip() for g in goals}) != len(goals)
+                or (not team and len({g.strip() for g in goals}) != len(goals))
             ):
                 return {
                     "error": "Provide a goal or independent tasks without overrides."
@@ -270,20 +319,24 @@ def attach(ctx):
                 )
             ):
                 return {"error": "Provide one short public title per goal."}
+            if team:
+                try:
+                    team, goals, labels = _team_plan(team, args, goals, labels)
+                except ValueError as exc:
+                    return {"error": str(exc)}
             required = args.get("required_files")
             if "required_files" in args:
                 if (
                     not review
                     or not isinstance(required, list)
-                    or len(required) != len(goals)
+                    or len(required) != (1 if team else len(goals))
                     or not all(antigravity.valid_targets(group) for group in required)
                 ):
                     return {
                         "error": "For Neon read-only reviews, give one list of required project-relative files per goal."
                     }
                 required = [sorted(group) for group in required]
-            # Resolve the entire ordered plan before reserving any worker. Single
-            # maps many goals to one pin; Multiple maps one goal to many pins.
+            # Resolve only the requested routes before reserving any worker.
             pins = []
             for entry in team or [r]:
                 choice, effort = entry["executor"], entry["effort"]
@@ -321,7 +374,7 @@ def attach(ctx):
                 return {
                     "error": "The read_only restriction requires Neon. No task sent."
                 }
-            readers = bool(team) or (not has_neon and "tasks" in args)
+            readers = review if team else not has_neon and "tasks" in args
             if not scope:
                 return {
                     "error": "No host turn identity. No task sent. Check the session."
@@ -341,38 +394,23 @@ def attach(ctx):
                     }
                     for choice, effort, (provider, model) in pins
                 )
-                labels = [_label(model) for _, _, (_, model) in pins]
-                goals *= len(pins)
-                identity = [
-                    "multiple",
-                    [(selection, effort) for _, effort, selection in pins],
-                    cwd,
-                    goals[0].strip(),
-                    required,
+                labels = [
+                    _label(model) + (f" · {label.strip()}" if "titles" in args else "")
+                    for (_, _, (_, model)), label in zip(pins, labels, strict=True)
                 ]
             else:
                 choice, effort, selection = pins[0]
                 route.update(
                     executor="neon" if has_neon else _label(selection[1]), effort=effort
                 )
-                # Keep Single's pre-upgrade fingerprint, including its write fence.
-                identity = [
-                    selection,
-                    effort,
-                    cwd,
-                    review,
-                    readers,
-                    [g.strip() for g in goals],
-                    *([required] if required else []),
-                ]
-            token = sha256(json.dumps(identity).encode()).hexdigest()
+            token = _receipt_token(pins, goals, cwd, team, review, readers, required)
             # A retry must not need a working CLI or pay another spawn budget.
             # submit checks again under its lock, including concurrent retries.
             limit, refusal = 0, None
             if team and pool.recorded(sid, scope, token):
                 refusal = "Receipt changed. Verify the earlier job."
             elif team:
-                for choice, effort, selection in pins:
+                for i, (choice, effort, selection) in enumerate(pins):
                     if stopped() or monotonic() - started >= seconds:
                         refusal = "Multiple preflight interrupted. No task sent."
                         break
@@ -380,7 +418,7 @@ def attach(ctx):
                         antigravity.preflight(cwd, effort, started + seconds, stopped)
                         if choice == "neon"
                         else native.preflight(
-                            parent, goals[0], choice, effort, selection
+                            parent, goals[i], choice, effort, selection, readers
                         )
                     )
                     if error:
@@ -507,6 +545,7 @@ def attach(ctx):
             result.get("total") == 1
             and result.get("state") == "complete"
             and "results" in result
+            and "route" not in result["results"][0]
         ):
             (item,) = result.pop("results")
             return dict(item, **{k: v for k, v in result.items() if k != "ok"})
@@ -538,7 +577,7 @@ def attach(ctx):
         "hermes_orchestrator",
         {
             "name": "orch_execute",
-            "description": "Single: start a goal or independent tasks. Multiple: send one read-only goal to all selected executors. For running jobs wait again with job_id only, never resubmit. No secrets.",
+            "description": "Start a goal or independent tasks. Multiple: send to the team or exact targets. Wait with job_id only, never resubmit. No secrets.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -552,7 +591,15 @@ def attach(ctx):
                         "minItems": 1,
                         "maxItems": 32,
                         "items": {"type": "string", "maxLength": 16000},
-                        "description": "Independent goals. Native: analysis with file readers only. Neon: set read_only=true to parallelize.",
+                        "description": "Multiple: one task per explicit target, in targets order. Single: native file analysis or Neon tasks (read_only=true for parallel reviews).",
+                    },
+                    "targets": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 32,
+                        "uniqueItems": True,
+                        "items": {"type": "string", "minLength": 1},
+                        "description": "Multiple only: exact keys from orch_status.executors[].executor. Required for tasks or writes. Omit for a shared read-only goal to all. Results follow saved team order.",
                     },
                     "goal": {"type": "string", "minLength": 1, "maxLength": 16000},
                     "titles": {
@@ -576,11 +623,11 @@ def attach(ctx):
                                 "maxLength": 512,
                             },
                         },
-                        "description": 'Neon read_only only. Supply ALL required files as one list per goal, in order. Single: [["src/main.py"]]. Two tasks: [["a.py"],["b.py","c.py"]]. No directories, absolute paths or globs.',
+                        "description": 'Neon read_only only. Multiple: one group for Neon, e.g. [["src/main.py"]]. Single: one group per goal. No directories, absolute paths or globs.',
                     },
                     "read_only": {
                         "type": "boolean",
-                        "description": "Always true in Multiple. In Single, Neon only: set true for reviews or no-edit tasks. Use project file readers, no shell or writes.",
+                        "description": "Multiple defaults to true (file readers). Set false with explicit targets for authorized edits. Single: Neon only, set true for reviews or no-edit tasks.",
                     },
                 },
                 "additionalProperties": False,

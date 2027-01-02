@@ -7,7 +7,7 @@ Use the [Desktop installer](../README.md#install-from-git) for a new setup. Use 
 | Component | Access and limits |
 | --- | --- |
 | [Agent](../engine/plugin.py) | Registers `/orch`, two tools, three hooks and settings, activity and retention RPCs. It runs with the access Hermes gives plugin code. Switching a chat off stops new delegations, not the plugin itself. |
-| [Native delegation](../engine/native.py) | In Single, a single goal can use write tools. Native batches and Multiple restrict workers to file readers. Each selected provider can receive the goal and file content, even if the leader runs locally. The project directory is not a sandbox. |
+| [Native delegation](../engine/native.py) | In Single, a goal can use write tools and a tasks array uses file readers. In Multiple, delegation defaults to file readers. The leader can explicitly send edit tasks to named executors with the same tools as a Single goal. Workers share the project. Providers can receive tasks and file content even if the leader runs locally. |
 | [Neon](antigravity.md) | Starts `agy` on the backend only for the Neon route. It can edit files and the goal may appear in process arguments. Read-only mode requests restrictions; it is not OS isolation. Skip this dependency if you use only native executors. |
 | [Desktop UI](../desktop/plugin.js) | Runs JavaScript in the app, reads chat and model state, requests session model changes and calls the agent. The UI is shared across profiles in the app; settings belong to the connected profile and chat. |
 
@@ -56,11 +56,13 @@ For native Desktop, [the UI-only Git source](../README.md#agent-already-installe
 
 1. Open that exact commit on GitHub and download the raw `desktop/plugin.js` file. Compare it with the installed agent’s `desktop/plugin.js` if available.
 2. In native Desktop, choose **Open Desktop plugins folder**. For a new standalone installation, create `hermes-orchestrator` there and put `plugin.js` inside. Do not overwrite a folder managed by a local agent package.
-3. Run **Reload desktop plugins**, enable the UI and check that the mode, models and efforts agree with `/orch status`. Older UIs cannot show a Multiple selection. If either component failed to install, use commands only until the revisions match.
+3. Run **Reload desktop plugins**, enable the UI and check that the mode, models and efforts agree with `/orch status`. If either component failed to install, use commands only until the revisions match.
 
 A local unified installation gets its UI from the agent package. The browser Webapp loads plugins from its host, not from a folder on the browser machine.
 
 ## Upgrade or roll back
+
+**Upgrading from 0.4.4?** Each chat keeps its on/off setting. Multiple can now edit files, even if a stale Desktop still says “read-only”. Update both components, then check `/orch status` before delegating. Use `/orch off` in any chat where you want delegation to stay disabled.
 
 1. Check `/orch jobs` in each affected chat. Let admitted work finish, or use `/orch cancel <id>` and confirm it stopped. `/orch off` does not cancel queued work. Check files and processes for unresolved writes before continuing. Restarting the gateway cannot resume a worker.
 2. Record the installed revision and any separate UI version. Stop the gateway from a separate terminal. With no other profile writers, privately back up the profile’s **entire** `orchestrator/` directory. It contains `preferences.sqlite3` and `receipts.sqlite3`, including replay protection and any [saved summaries](../README.md#save-execution-summaries). Keep local plugin edits separately.

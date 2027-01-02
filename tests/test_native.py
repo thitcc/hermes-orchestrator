@@ -20,6 +20,7 @@ def test_native_worker(tmp_path, monkeypatch):
 
     model = "qwen4-demo"
     config = {
+        "delegation": {"max_iterations": 7},
         "custom_providers": [
             {
                 "name": "Example",
@@ -27,29 +28,29 @@ def test_native_worker(tmp_path, monkeypatch):
                 "api_key": "fixture-only",
                 "models": {model: {"reasoning_efforts": ["low", "xhigh"]}},
             }
-        ]
+        ],
     }
     (tmp_path / "config.yaml").write_text(json.dumps(config))
     assert routes.resolve("qwen") == ("custom:example", model)
     seen = []
 
-    restricted = []
+    permissions = []
     halt = False
 
     def no_inference(self, *a, **kw):
-        if seen:
-            from agent.tool_snapshot import refresh_agent_mcp_tools
+        from agent.tool_snapshot import refresh_agent_mcp_tools
 
-            initial = self.valid_tool_names.copy()
-            refresh_agent_mcp_tools(self, content_aware=True)
-            restricted.append(
-                (
-                    initial,
-                    self.session_id,
-                    native.reader_denied(self.session_id, "write_file"),
-                    native.reader_denied(self.session_id, "read_file"),
-                )
+        initial = self.valid_tool_names.copy()
+        refresh_agent_mcp_tools(self, content_aware=True)
+        permissions.append(
+            (
+                initial,
+                self.session_id,
+                native.reader_denied(self.session_id, "write_file"),
+                native.reader_denied(self.session_id, "read_file"),
+                self.max_iterations,
             )
+        )
 
         seen.append(
             (
@@ -74,7 +75,8 @@ def test_native_worker(tmp_path, monkeypatch):
         model="test-root",
         base_url="http://127.0.0.1:18992/v1",
         quiet_mode=True,
-        enabled_toolsets=["file"],
+        enabled_toolsets=["file", "terminal"],
+        disabled_toolsets=["terminal"],
         skip_memory=True,
         skip_context_files=True,
         load_soul_identity=False,
@@ -86,13 +88,16 @@ def test_native_worker(tmp_path, monkeypatch):
         def unexpected(*args, **kwargs):
             pytest.fail("preflight must not build a child or charge the spawn budget")
 
+        monkeypatch.setattr(
+            parent, "_fallback_chain", [{"provider": "other", "model": "x"}]
+        )
         with monkeypatch.context() as checks:
             checks.setattr(spawn, "_build_children", unexpected)
             checks.setattr(spawn, "_oneshot_spawn_budget", unexpected)
-            checks.setattr(
-                parent, "_fallback_chain", [{"provider": "other", "model": "x"}]
-            )
             selection = routes.resolve("qwen", "low")
+            pin = "/".join(selection)
+            args = (parent, "implementation", pin, "low")
+            assert native.preflight(*args, selection, False) is None
             assert (
                 native.preflight(parent, "analysis", "qwen", "low", selection) is None
             )
@@ -106,9 +111,15 @@ def test_native_worker(tmp_path, monkeypatch):
         assert (
             len(seen) == 1 and seen[0][3]["effort"] == "low" and ":18993" in seen[0][-1]
         )
+        writable = native.execute(*args, selection=selection, readers=False)
+        assert writable == answer and seen[1] == seen[0]
+        names, _, deny, _, limit = permissions[1]
+        assert names == permissions[0][0] and names <= parent.valid_tool_names
+        assert "write_file" in names and "terminal" not in names and not deny
+        assert limit == permissions[0][-1] == 7
         batch = native.execute(parent, "analysis", "qwen", "low", readers=True)
-        assert batch.get("ok") and restricted, batch
-        names, sid, deny, allow = restricted[0]
+        assert batch.get("ok"), batch
+        names, sid, deny, allow, _ = permissions[-1]
         assert names == {"read_file", "search_files"} and deny and not allow
         assert not native.reader_denied(sid, "write_file")
         halt = True
@@ -119,7 +130,6 @@ def test_native_worker(tmp_path, monkeypatch):
             ("xhigh", {"enabled": True, "effort": "xhigh"}),
             ("none", {"enabled": False}),
         ):
-            pin = "custom:example/" + model
             selection = routes.resolve(pin, level)
             assert selection == ("custom:example", model)
             result = native.execute(
@@ -132,11 +142,12 @@ def test_native_worker(tmp_path, monkeypatch):
         parent.close()
 
 
+@pytest.mark.parametrize("readers", [True, False])
 @pytest.mark.parametrize(
     "failure",
     ["provider", "model", "fallback", "missing_policy", "unavailable", "duplicate"],
 )
-def test_native_preflight_rechecks_route_before_build(monkeypatch, failure):
+def test_native_preflight_rechecks_route_before_build(monkeypatch, failure, readers):
     from agent.subagents import auto_resume, spawn
     from agent.subagents import routes as api
 
@@ -170,30 +181,57 @@ def test_native_preflight_rechecks_route_before_build(monkeypatch, failure):
     monkeypatch.setattr(
         spawn, "_build_children", lambda *a, **kw: pytest.fail("unexpected child")
     )
-    assert native.preflight(*args, selection) is None
+    assert native.preflight(*args, selection, readers) is None
     changed = True
-    result = native.execute(*args, selection=selection, readers=True)
-    error = native.preflight(*args, selection)
+    result = native.execute(*args, selection=selection, readers=readers)
+    error = native.preflight(*args, selection, readers)
     assert error and "private" not in error and result == {"error": error}
     cfg = {"model": "demo", "provider": "fixture", "fallback_providers": []}
     assert calls == [(cfg, parent)] * 3
 
 
-def test_preflight_rejects_missing_or_invalid_pins_before_resolution(monkeypatch):
+@pytest.mark.parametrize("readers", [True, False])
+@pytest.mark.parametrize("dispatch", [False, True])
+def test_rejects_invalid_pins_before_resolution(monkeypatch, readers, dispatch):
     from agent.subagents import routes as api
 
     def unexpected(*args):
         pytest.fail("invalid selection reached the credential resolver")
 
     monkeypatch.setattr(api, "route_for_config", unexpected)
+    monkeypatch.setattr(native, "resolve", unexpected)
     parent = SimpleNamespace()
     for choice, effort, selection in (
-        ("fixture/demo", "high", None),
-        ("fixture/demo", "unknown", ("fixture", "demo")),
         ("fixture/demo", "high", ("fixture", "other")),
+        ("fixture/demo", "high", ("other", "demo")),
+        ("fixture/demo", "unknown", ("fixture", "demo")),
         ("neon", "high", ("antigravity", "gemini-4-neon")),
+        ("fixture/demo", "high", None),
+        ("fixture/demo", "high", ()),
+        ("a/b", "high", "ab"),
+        ("fixture/org/demo", "high", ("fixture/org", "demo")),
+        ("auto/demo", "high", ("auto", "demo")),
+        ("fixture/ ", "high", ("fixture", " ")),
     ):
-        assert native.preflight(parent, "review", choice, effort, selection)
+        args = (parent, "review", choice, effort)
+        if dispatch:
+            result = native.execute(*args, selection=selection, readers=readers)
+            assert "error" in result
+        else:
+            assert native.preflight(*args, selection, readers)
+
+
+@pytest.mark.parametrize("readers", [None, 0, "false"])
+def test_only_boolean_permissions_are_accepted(monkeypatch, readers):
+    from agent.subagents import routes as api
+
+    monkeypatch.setattr(api, "route_for_config", lambda cfg, p: api.TaskRoute(cfg, cfg))
+    args = (SimpleNamespace(enabled_toolsets=["file"]), "review", "fixture/demo", "low")
+    selection = ("fixture", "demo")
+    error = native.preflight(*args, selection, readers)
+    assert error
+    result = native.execute(*args, selection=selection, readers=readers)
+    assert result == {"error": error}
 
 
 @pytest.mark.parametrize("blocked", ["missing", "disabled", "writes_only"])
@@ -225,6 +263,8 @@ def test_native_preflight_needs_an_available_reader(monkeypatch, blocked):
     error = native.preflight(*args, selection)
     assert error == "Cannot verify a file reader."
     assert native.execute(*args, selection=selection, readers=True) == {"error": error}
+    # Writable work inherits the host policy; it need not have a file reader.
+    assert native.preflight(*args, selection, False) is None
 
 
 @pytest.fixture
@@ -244,7 +284,7 @@ def run_with_cancel(monkeypatch):
         return native.execute(
             SimpleNamespace(),
             "test",
-            "demo",
+            "fixture/demo",
             "default",
             selection=(child.provider, child.model),
             cancel=cancel,

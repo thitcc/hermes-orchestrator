@@ -418,7 +418,12 @@ class Supervisor:
             cap = min(p.limit for p in peers)
             while b.cursor < len(b.results) and sum(p.active for p in peers) < cap:
                 if b.writer and any(
-                    p.active and overlaps(p.writer, b.writer) for p in live
+                    # Only peers within one explicit Multiple assignment may
+                    # write together. Other batches keep the project fence.
+                    p.active
+                    and not (p is b and b.assignments)
+                    and overlaps(p.writer, b.writer)
+                    for p in live
                 ):
                     break
                 i = b.cursor

@@ -1,4 +1,4 @@
-"""The authority supplies the session ID. No route is ever selected by the LLM."""
+"""The host supplies the session ID. Only the user configures available routes."""
 
 import json
 import re
@@ -155,31 +155,38 @@ def _efforts(row, model, caps):
     ]
 
 
+def native_provider(slug):
+    return (
+        isinstance(slug, str)
+        and re.fullmatch(r"[a-zA-Z0-9._:-]+", slug)
+        and slug.casefold() not in ("auto", "moa", "antigravity", "custom", "custom:")
+    )
+
+
+def native_model(model):
+    return (
+        isinstance(model, str)
+        and 0 < len(model) <= 400
+        and model.isprintable()
+        and model == model.strip()
+        and model.casefold() not in ("auto", "openrouter/auto", "neon")
+        and not re.search(r"gemini[-_ ]4[-_ ]neon", model, re.IGNORECASE)
+    )
+
+
 def catalog():
     options = {}
     for row in providers():
         if not isinstance(row, dict):
             continue
         slug = row.get("slug")
-        if (
-            not isinstance(slug, str)
-            or not re.fullmatch(r"[a-zA-Z0-9._:-]+", slug)
-            or slug.casefold() in ("auto", "moa", "antigravity", "custom")
-        ):
+        if not native_provider(slug):
             continue
         models = row.get("models")
         if not isinstance(models, (dict, list)):
             continue
         for model in models:
-            if (
-                not isinstance(model, str)
-                or not model
-                or len(model) > 400
-                or not model.isprintable()
-                or model != model.strip()
-                or model.casefold() in ("auto", "openrouter/auto", "neon")
-                or re.search(r"gemini[-_ ]4[-_ ]neon", model, re.IGNORECASE)
-            ):
+            if not native_model(model):
                 continue
             caps = (row.get("capabilities") or {}).get(model) or {}
             if (

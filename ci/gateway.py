@@ -150,6 +150,9 @@ async def check(home, work, desc, peer):
         )
         assert conf["enabled"] and conf["effective_children"] == CAP
         assert not (await rpc(settings, session_id=b))["enabled"]
+        if isinstance(peer, WritingEndpoint):
+            await peer.check_writes(rpc, a, admissions, work, conf["executors"])
+            return
         turn = {}
         for sid, label in ((a, "A"), (b, "B")):
             result = await rpc(
@@ -490,7 +493,9 @@ class Endpoint:
             }
             if not result:
                 fn["name"] = "orch_status"
-            call_id = f"call_{self.joins}" if result else "call_status"
+            elif "content" in result:
+                fn["name"] = "write_file"
+            call_id = f"call_{len(body['messages'])}" if result else "call_status"
             call = {"type": "function", "id": call_id, "function": fn}
             if stream:
                 call["index"] = 0
@@ -508,6 +513,104 @@ class Endpoint:
                 content_type="text/event-stream",
             )
         return web.json_response(data)
+
+
+class WritingEndpoint(Endpoint):
+    def __init__(self):
+        super().__init__("multiple")
+        self.drafts = {
+            1: "Create left.txt with LEFT_V1",
+            4: "Create right.txt with RIGHT_V1",
+        }
+        self.correction = "Feedback: read right.txt and replace its text with RIGHT_V2"
+
+    async def check_writes(self, rpc, sid, admissions, work, team):
+        routes = [entry["executor"] for entry in team]
+
+        async def submit(label, indices, **args):
+            self.request = {
+                "targets": [routes[i] for i in indices],
+                "read_only": False,
+                **args,
+            }
+            self.receipt = None
+            turn = await rpc(
+                "prompt.submit",
+                session_id=sid,
+                input_id=label,
+                text=args.get("goal", label),
+            )
+            assert turn["status"] == "queued"
+            while not any(
+                s == sid and rid == label and status == "terminal"
+                for s, rid, status, _ in admissions()
+            ):
+                await asyncio.sleep(0.05)
+            assert (sid, label, "terminal", "completed") in admissions()
+            final = self.receipt
+            assert final["ok"] and final["state"] == "complete", final
+            assert final["completed"] == len(indices)
+            results = final["results"]
+            assert [r["route"]["executor"] for r in results] == [
+                routes[i] for i in sorted(indices)
+            ]
+            assert [r["output"] for r in results] == [
+                EXECUTORS[i] for i in sorted(indices)
+            ]
+            return final["job_id"]
+
+        # Request in reverse order: assignments follow targets, results follow the team.
+        first = await submit("CI_DRAFT", [4, 1], tasks=[self.drafts[4], self.drafts[1]])
+        assert sorted(self.started) == [1, 4]
+        left, right = work / "left.txt", work / "right.txt"
+        assert left.read_bytes() == b"LEFT_V1" and right.read_bytes() == b"RIGHT_V1"
+        stamp = left.stat().st_mtime_ns
+        second = await submit("CI_REVISE", [4], goal=self.correction)
+        assert second != first and self.started[2:] == [4]
+        assert right.read_bytes() == b"RIGHT_V2"
+        assert left.read_bytes() == b"LEFT_V1" and left.stat().st_mtime_ns == stamp
+        assert (work / "probe.txt").read_bytes() == b"PROBE_CONTENT"
+
+    async def step(self, body):
+        messages = body["messages"]
+        model = body["model"]
+        if model == MODEL:
+            if messages[-1]["role"] != "tool":
+                self.sent = time.monotonic()
+                return self.request
+            receipt = tool_result(messages[-1]["content"], self.sent)
+            assert "job_id" in receipt, receipt
+            if self.receipt:
+                assert receipt["job_id"] == self.receipt["job_id"]
+            self.receipt = receipt
+            if receipt["state"] == "running":
+                self.sent = time.monotonic()
+                self.joins += 1
+                return {"job_id": receipt["job_id"]}
+            return "CI_SAVED"
+
+        i = EXECUTORS.index(model)
+        users = str([m["content"] for m in messages if m["role"] == "user"])
+        tools = [m for m in messages if m["role"] == "tool"]
+        revision = "goal" in self.request
+        expected = self.correction if revision else self.drafts[i]
+        tasks = (*self.drafts.values(), self.correction)
+        assert [t for t in tasks if t in users] == [expected]
+        assert "write_file" in {t["function"]["name"] for t in body["tools"]}
+        if not tools:
+            self.started.append(i)
+            if revision:
+                assert i == 4
+                return {"path": "right.txt"}
+            if i == 1:
+                return {"path": "left.txt", "content": "LEFT_V1"}
+            return {"path": "right.txt", "content": "RIGHT_V1"}
+        if revision and len(tools) == 1:
+            assert "RIGHT_V1" in tools[0]["content"]
+            return {"path": "right.txt", "content": "RIGHT_V2"}
+        result = json.loads(tools[-1]["content"])
+        assert result.get("bytes_written", 0) > 0, result
+        return model
 
 
 # Defense in depth for local runs outside the CI network namespace.
@@ -571,7 +674,7 @@ async def run(source, tmp, scenario):
         path.mkdir(mode=0o700)
     assert len(os.fsencode(home / "gateway.sock")) <= 100, "Use a shorter TMPDIR"
     (work / "probe.txt").write_text("PROBE_CONTENT")
-    peer = Endpoint(scenario)
+    peer = WritingEndpoint() if scenario == "targeted" else Endpoint(scenario)
     app = web.Application()
     app.router.add_post("/v1/chat/completions", peer.respond)
     server = web.AppRunner(app, shutdown_timeout=1)
@@ -638,7 +741,7 @@ if __name__ == "__main__":
         sys.exit("Use an absolute HERMES_SOURCE checkout and Python without -O")
     if (source / ".env").exists():
         sys.exit("Use a disposable Hermes checkout without a .env file")
-    for label in ("individual", "cancel", "reconnect", "multiple"):
+    for label in ("individual", "cancel", "reconnect", "multiple", "targeted"):
         start = time.monotonic()
         with tempfile.TemporaryDirectory(prefix="", dir=os.getenv("TMPDIR")) as folder:
             workers, joins = asyncio.run(run(source, Path(folder).resolve(), label))

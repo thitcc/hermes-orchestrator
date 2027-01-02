@@ -189,7 +189,8 @@ test("real ChatBar", async ({ page }, info) => {
   await search.fill("Claude Code");
   await search.press("Enter");
   await expect(btn).toHaveText("3");
-  await expect(panel.getByText("3 executors can run together")).toBeVisible();
+  await expect(panel.getByText(/one, some or all executors/)).toBeVisible();
+  await expect(panel.getByText(/Up to 10 at a time/)).toBeVisible();
   await expect(panel).toBeInViewport({ ratio: 1 });
   expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
     true,

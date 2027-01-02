@@ -11,7 +11,7 @@ HELP = """/orch status · /orch on · /orch off
 /orch <lead> <effort> <executor> <effort> — select Single and enable
 /orch astra high neon high
 /orch multiple <lead> <effort> <executor> <effort> <executor> <effort> ...
-Enable Multiple with 2–32 distinct executors. Read-only; each route incurs usage.
+Enable Multiple with 2–32 distinct executors. Workers can edit files. Usage per run.
 /orch hide · /orch show — Desktop control only
 /orch models [query] [page] — provider/model or astra, opus, qwen; neon executor only.
 /orch children <number|default> · /orch jobs · /orch cancel <id>
@@ -74,7 +74,8 @@ def _route_note(sid, value, options):
     for i, worker in enumerate(value["executors"] or [value], 1):
         if not routes.resolve(worker["executor"], worker["effort"], options):
             role = f"executor {i}" if value["executors"] else "executor"
-            return f"\nDelegation paused. Unavailable {role} model or effort. Check /orch models."
+            warning = "Route paused. " if value["executors"] else "Delegation paused. "
+            return f"\n{warning}Unavailable {role} model or effort. Check /orch models."
     matched = None
     details = []
     with suppress(Exception):
@@ -95,7 +96,7 @@ def _selection(choice, effort):
 def describe(sid, value, options=None):
     workers = value["executors"]
     if workers:
-        mode = f"Multiple ({len(workers)}) · Read-only · Usage per route"
+        mode = f"Multiple ({len(workers)}) · Workers can edit files · Usage per run"
         lines = [f"Lead: {_selection(value['lead'], value['lead_effort'])}"]
         lines.extend(
             f"{i}. {_selection(w['executor'], w['effort'])}"

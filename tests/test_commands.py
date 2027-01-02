@@ -94,7 +94,8 @@ def test_multiple_command_and_status_preserve_the_single_default(
     reply = call(command)
     assert reply == call("status") == call(command)
     assert "ON" in reply and "Multiple" in reply and "hidden" in reply
-    assert "read-only" in reply.lower() and "usage" in reply.lower()
+    for message in (reply, call("help")):
+        assert "can edit" in message.lower() and "usage" in message.lower()
     assert "Opus High" in reply and "Astra Low" in reply and "Neon" not in reply
     assert "custom:studio/Qwen4-Demo Off" in reply and "children: 2" in reply
     for alias in ("astra", "opus"):
@@ -126,6 +127,7 @@ def test_multiple_status_checks_only_active_routes(chat, idle, monkeypatch):
     inventory.pop()  # The second active executor disappears.
     stale = call("status")
     assert "paused" in stale and "executor 2" in stale and "/orch models" in stale
+    assert "Delegation paused" not in stale
     assert "manually" not in stale
     assert "OFF" in call("off")
     assert "No changes" in call("on")

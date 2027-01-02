@@ -97,6 +97,7 @@ def test_plugin_rpc(tmp_path, monkeypatch):
         try:
             initial = await select(owner, A)
             assert initial["enabled"] is False and initial.get("summary_version") == 1
+            assert initial.get("multiple_version") == 2
             assert await select(owner, A, "retention") == {
                 "save": False,
                 "has_saved": False,
@@ -138,9 +139,8 @@ def test_plugin_rpc(tmp_path, monkeypatch):
             # The Desktop must not switch to an inferred endpoint before saving.
             assert "custom:studio/Qwen4-Demo" in catalog["models"]
             assert "qwen" not in catalog["aliases"]
-            assert (await select(owner, A, version=0, changes={"enabled": True}))[
-                "executor"
-            ] == "neon"
+            saved = await select(owner, A, version=0, changes={"enabled": True})
+            assert saved["executor"] == "neon" and saved["multiple_version"] == 2
             assert (
                 await select(
                     owner, B, version=0, changes={"enabled": True, "executor": "astra"}
