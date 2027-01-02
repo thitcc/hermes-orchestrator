@@ -127,8 +127,12 @@ test("Multiple starts with an explicit second pick, excludes selected favorites 
   await expect(button("Multiple")).toHaveAttribute("aria-pressed", "true");
   await expect(btn).toHaveAccessibleName(/Astra High → 2 executors/);
   await expect(btn).toHaveText("2");
-  await expect(menu.getByText(/same read-only task.*usage/)).toBeVisible();
-  await expect(menu.getByText("2 executors can run together")).toBeVisible();
+  await expect(menu).toContainText(
+    "The leader can assign the same or different tasks to one, some or all executors.",
+  );
+  await expect(menu).toContainText("They can edit files.");
+  await expect(menu).toContainText("Each run counts toward usage.");
+  await expect(menu).not.toContainText(/read-only|queued at start/);
   await flip("Floating control");
   await expect(btn).toHaveText("Astra High → 2 executors");
   await flip("Show model names and effort");
@@ -164,13 +168,14 @@ test("Multiple keeps independent efforts, ordered providers and the last route w
   const api = button("Change claude-opus-5-6[1m], Anthropic");
   await expect(api).toBeFocused();
   expect((await saved()).executors).toEqual([first, second, third]);
-  await expect(
-    menu.getByText("Up to 2 at a time · 1 queued at start"),
-  ).toBeVisible();
+  const cap = menu.locator(".ho-limit .ho-note");
+  await expect(cap).toHaveText(
+    "Up to 2 at a time. Each run counts toward usage.",
+  );
   await press(button("Decrease"));
-  await expect(
-    menu.getByText("Up to 1 at a time · 2 queued at start"),
-  ).toBeVisible();
+  await expect(cap).toHaveText(
+    "Up to 1 at a time. Each run counts toward usage.",
+  );
   await press(api);
   await expect(menu.getByTitle(third.executor)).toHaveAttribute(
     "aria-pressed",
@@ -354,6 +359,49 @@ test("Multiple checks active routes before changing the leader, not the dormant 
   await stable();
   expect((await settings(env, { session_id })).executors).toEqual([]);
   expect(picks).toHaveLength(1);
+});
+
+test("Multiple follows the agent capability even when the chat revision stays the same", async ({
+  page,
+}, info) => {
+  let legacy = true;
+  const { env, open, tap, flip, menu, stable } = await setup(
+    page,
+    info,
+    async (env, p) => {
+      const result = await settings(env, p);
+      if (legacy) delete result.multiple_version;
+      return result;
+    },
+  );
+  const session_id = "limit";
+  await settings(env, {
+    session_id,
+    version: 0,
+    changes: {
+      enabled: true,
+      children: 1,
+      executors: [
+        { executor: "neon", effort: "high" },
+        { executor: "opus", effort: "high" },
+      ],
+    },
+  });
+  await open(session_id);
+  await tap();
+  await expect(menu.getByText(/same read-only task.*usage/)).toBeVisible();
+  await expect(menu).not.toContainText(
+    /edit files|different tasks|queued at start/,
+  );
+  legacy = false;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(menu).toContainText("edit files");
+  await expect(menu).not.toContainText(/read-only|queued at start/);
+  await flip("Enable for this chat");
+  await stable();
+  await expect(menu).toContainText("Only the session model will respond.");
+  await expect(menu).toContainText("Each run counts toward usage.");
+  await expect(menu.locator(".ho-limit")).toHaveCount(0);
 });
 
 test("Multiple is absent on older agents and unavailable without a second distinct route", async ({
@@ -803,8 +851,10 @@ for (const mode of ["Single", "Multiple"]) {
     await expect(button("Use Hermes default")).toHaveCount(0);
     await expect(button("Increase")).toBeDisabled();
     await expect(button("Decrease")).toBeDisabled();
-    if (multiple)
+    if (multiple) {
       await expect(limit.getByText("No new tasks can start.")).toBeVisible();
+      await expect(menu).toContainText("Each run counts toward usage.");
+    }
     unavailable = false;
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(value).toHaveText(multiple ? "1" : "3");

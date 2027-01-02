@@ -12,14 +12,18 @@ def session(tmp_path, monkeypatch):
     monkeypatch.setattr(plugin, "get_hermes_home", lambda: tmp_path / "profile")
     hooks = {}
     tools = {}
+    schemas = {}
     handlers = {}
     commands = {}
+
+    def register(name, group, schema, fn, **kw):
+        tools[name] = fn
+        schemas[name] = schema
+
     plugin.attach(
         NS(
             session_cwd=lambda: str(tmp_path),
-            register_tool=lambda name, group, schema, fn, **kw: tools.update(
-                {name: fn}
-            ),
+            register_tool=register,
             register_hook=lambda name, fn: hooks.update({name: fn}),
             register_command=lambda name, fn, **kw: commands.update({name: fn}),
             register_rpc=lambda name, fn: handlers.update({name: fn}),
@@ -27,6 +31,7 @@ def session(tmp_path, monkeypatch):
     )
     parent = NS(
         _current_turn_token="fixture-turn",
+        schemas=schemas,
         activity=handlers["activity"],
         status=lambda: json.loads(tools["orch_status"]({})),
         jobs=lambda: commands["orch"](
@@ -70,6 +75,7 @@ def test_policy(session, monkeypatch):
         {"session_id": "b"},
         {"effort": "low"},
         {"executor": "astra"},
+        {"targets": ["neon"]},
         {"workdir": "/etc"},
     ]:
         assert "error" in call(goal="test", **bad)
@@ -268,10 +274,88 @@ def multiple(session, monkeypatch):
     return calls
 
 
+def test_multiple_directed_reviews(session, multiple, monkeypatch):
+    from engine import native
+
+    _, call, _, parent, _ = session
+    third = MULTIPLE[2]["executor"]
+    checks, charges = [], []
+    monkeypatch.setattr(native, "charge", lambda _, n: charges.append(n))
+    monkeypatch.setattr(
+        native, "preflight", lambda _, goal, key, *a: checks.append((key, goal))
+    )
+    monkeypatch.setattr(plugin.antigravity, "preflight", lambda *a: "not selected")
+    result = call(targets=[third, "opus"], tasks=["Read B", "Read A"])
+    assert result.get("ok"), result
+    assert [r["route"]["executor"] for r in result["results"]] == ["opus", third]
+    assert checks == [("opus", "Read A"), (third, "Read B")]
+    assert multiple == [("Read A", "opus", "medium"), ("Read B", third, "low")]
+    assert charges == [2]
+    retry = call(targets=["opus", third], tasks=["Read A", "Read B"])
+    assert retry["job_id"] == result["job_id"] and retry["origin"] == "duplicate"
+    follow = call(targets=[third], goal="Check B again with the new evidence")
+    assert follow["ok"] and follow["total"] == 1
+    assert follow["results"][0]["route"]["provider"] == "anthropic"
+    assert len(multiple) == 3 and charges == [2, 1]
+    assert parent.status()["executors"] == MULTIPLE
+
+
+def test_multiple_targeted_edits(session, multiple, monkeypatch):
+    from threading import Barrier
+
+    from engine import native
+
+    change, call, _, parent, root = session
+    change(children=2)
+    pair = ["neon", "opus"]
+    args = {"targets": pair, "tasks": ["Make B", "Make A"]}
+    review = call(**args)
+    assert review["total"] == 2 and len(multiple) == 2
+    barrier = Barrier(2, timeout=3)
+    preflight = []
+
+    def create(name, goal):
+        barrier.wait()
+        (root / name).write_text(goal)
+        return {"ok": True, "output": name}
+
+    def native_write(lead, goal, key, effort, **kw):
+        assert lead is parent and not kw["readers"] and effort == "medium"
+        return create(key, goal)
+
+    def external(**kw):
+        assert not kw["read_only"] and kw["workdir"] == str(root)
+        return create("neon", kw["goal"])
+
+    monkeypatch.setattr(native, "execute", native_write)
+    monkeypatch.setattr(native, "preflight", lambda *a: preflight.append(a[-1]))
+    monkeypatch.setattr(plugin, "neon", external)
+    written = call(**args, read_only=False, titles=["B", "A"])
+    assert written.get("ok"), written
+    assert written["summary"]["peak"] == 2 and preflight == [False]
+    assert written["job_id"] != review["job_id"]
+    assert (root / "opus").read_text() == "Make A"
+    assert (root / "neon").read_text() == "Make B"
+    replay = call(targets=["opus", "neon"], tasks=["Make A", "Make B"], read_only=False)
+    assert replay["job_id"] == written["job_id"] and replay["origin"] == "duplicate"
+    assert preflight == [False]
+    # Reordering the saved team must not repeat an identical write.
+    assert change(executors=list(reversed(MULTIPLE)))["executors"][0] == MULTIPLE[-1]
+    assert call(**args, read_only=False)["job_id"] == written["job_id"]
+    assert preflight == [False]
+    shared = call(targets=pair, goal="Improve your own work", read_only=False)
+    assert shared["ok"] and shared["job_id"] != written["job_id"]
+    assert all((root / name).read_text() == "Improve your own work" for name in pair)
+
+
 def test_multiple_one_goal_per_route(session, multiple):
     change, call, hooks, parent, _ = session
     context = hooks["pre_llm_call"](model=parent.model)["context"]
     assert "Multiple" in context and "provider" in context and "Single" in context
+    assert "targets" in context and "read_only=false" in context
+    assert "switch to Single" not in context and "overlap" in context
+    props = parent.schemas["orch_execute"]["parameters"]["properties"]
+    assert props["targets"]["uniqueItems"] and "Always true" not in str(props)
     goal = "Check the cache boundary"
     result = call(goal=goal, titles=["Cache"])
     assert result["origin"] == "new" and result["ok"] is False
@@ -291,6 +375,8 @@ def test_multiple_one_goal_per_route(session, multiple):
     assert call(job_id=jid)["results"] == result["results"]
     row = parent.activity({}, session_id="a")["jobs"][0]
     assert goal not in str(row) and "unverified" not in str(row)
+    assert row["items"][0]["title"] == "Claude Opus 5.6 [1m] · Cache"
+    assert row["items"][1]["title"] == "gemini-4-neon · Cache"
     for index, (entry, pin) in enumerate(zip(row["items"], MULTIPLE, strict=True)):
         provider, model = routes.resolve(pin["executor"])
         route = dict(pin, provider=provider, model=model)
@@ -315,6 +401,12 @@ def test_multiple_refuses_before_any_worker(session, multiple, monkeypatch):
     for overrides in (
         {"tasks": ["one", "two"]},
         {"goal": "one", "read_only": False},
+        {"goal": "one", "targets": []},
+        {"goal": "one", "targets": None},
+        {"goal": "one", "targets": ["neon", "neon"]},
+        {"goal": "one", "targets": ["opus", "astra"]},
+        {"goal": "one", "targets": ["opus"], "read_only": 0},
+        {"tasks": ["one"], "targets": ["opus", "neon"]},
         {"goal": "one", "executor": "astra"},
         {"goal": "one", "executors": []},
     ):
@@ -902,6 +994,48 @@ def test_fresh_review_per_admission(session, monkeypatch):
         assert reads == ["v1", "v2"]
     finally:
         session_context._SESSION_TURN_EVENT.reset(token)
+
+
+@pytest.mark.parametrize("team_first", [False, True])
+@pytest.mark.parametrize("key", ["neon", "opus"])
+def test_one_writer_keeps_receipt_across_modes(
+    session, multiple, monkeypatch, team_first, key
+):
+    from threading import Event
+
+    from engine import jobs, native
+
+    change, call, _, parent, _ = session
+    release = Event()
+    writes = []
+
+    def write(*args, **kwargs):
+        writes.append(key)
+        assert release.wait(10)
+        return {"ok": True, "output": "written"}
+
+    def submit(team):
+        route = next(entry for entry in MULTIPLE if entry["executor"] == key)
+        assert change(**route, executors=MULTIPLE if team else [])["enabled"]
+        if team:
+            return call(goal="write", targets=[key], read_only=False)
+        return call(goal="write")
+
+    monkeypatch.setattr(plugin, "neon", write)
+    monkeypatch.setattr(native, "execute", write)
+    monkeypatch.setattr(jobs, "window", lambda: 0.2)
+    try:
+        first = submit(team_first)
+        assert first["state"] == "running"
+        parent._current_turn_token = "later"
+        pending = submit(not team_first)
+        assert pending["origin"] == "pending" and pending["job_id"] == first["job_id"]
+    finally:
+        release.set()
+    assert call(job_id=first["job_id"])["ok"]
+    parent._current_turn_token = "fixture-turn"
+    assert submit(not team_first)["origin"] == "duplicate"
+    assert writes == [key]
 
 
 def test_write_fence_and_explicit_history(session, monkeypatch):

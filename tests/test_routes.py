@@ -11,6 +11,16 @@ MULTIPLE = [
 ]
 
 
+def test_catalog_does_not_offer_an_unnamed_custom_provider(monkeypatch):
+    from engine import routes
+
+    rows = [{"slug": "custom:", "models": ["qwen4-demo"]}]
+    monkeypatch.setattr(routes, "providers", lambda: rows)
+    assert not routes.resolve("qwen")
+    rows[0]["slug"] = "custom:local"
+    assert routes.resolve("qwen") == ("custom:local", "qwen4-demo")
+
+
 def test_multiple_rejects_invalid_routes_atomically_even_before_enable(tmp_path):
     from engine import routes
 

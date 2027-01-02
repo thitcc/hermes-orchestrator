@@ -1,6 +1,6 @@
 # Hermes Orchestrator
 
-Keep one model in the conversation while another writes code or runs tests. Pick a **leader** per Hermes chat, then delegate work to one executor or ask several models the same question. Your global model stays the same.
+Pick a **leader** for a Hermes chat and choose which models it can delegate to. Ask them to compare answers, build independent versions or split the work on one project. Your global model stays the same.
 
 ![Four tasks in the Hermes composer: one finished, two running and one queued](docs/supervision.png)
 
@@ -49,18 +49,24 @@ Compact view: [Settings](docs/settings-touch.png) · [Model picker](docs/catalog
 
 Turn on **Bird** to use a paper bird as the control icon across chats on this device. Turn it off to restore the original icon. Neither choice affects which models run.
 
-## Compare answers
+## Work with a team
 
-Choose **Multiple** and pick a second executor. Use **Add executor** for more. Each of the 2–32 distinct provider/model pairs gets the same read-only task, not the other models' answers. Each run counts toward usage. Only share context you're comfortable sending to every selected provider.
+Choose **Multiple** and pick a second executor. Use **Add executor** for more (2–32 distinct provider/model pairs). The leader can send the same goal or different assignments to everyone, a subset or just one executor. Each run counts toward usage and can send project content to the provider.
 
 <p align="center">
   <img src="docs/multiple.png" width="48%" align="top" alt="Three executors with individual providers and effort settings, two running at a time">
   <img src="docs/multiple-touch.png" width="48%" align="top" alt="Multiple mode and its executor list on a touch screen">
 </p>
 
-For example, ask Astra to compare ways to prevent cache leaks between chats. With two slots and three executors, one waits. Open the taskbar to inspect each answer. The leader is asked to label the responses by model, provider and effort, then give its own assessment. If one fails, the others remain available. No model is substituted.
+Try one of these requests:
 
-Switch back to **Single** for edits or to split different tasks across workers. Multiple restricts native workers to file reads and searches and uses Neon's read-only CLI policy. These are tool restrictions, not an OS sandbox. The leader is still your Hermes session.
+- **Compare:** “Have everyone review the cache for leaks between chats. Don't edit files. Show each answer by model, provider and effort, then give me your recommendation.”
+- **Build:** “Have each executor build a playable maze in a separate folder. Test each game and send feedback only to the ones that need fixes.”
+- **Collaborate:** “Split the importer and its tests between two executors. Agree on the input format first. Have one person handle changes to shared files.”
+
+**Executors share the project and can edit the same files.** Ask the leader to run overlapping edits one at a time and check the combined result. Separate folders are a convention, not a sandbox. A follow-up starts a fresh worker, so the leader needs to pass along the relevant paths and feedback. No model is substituted if one fails.
+
+Multiple defaults to read-only delegation. For edits, the leader must explicitly name the targets and request write access within each executor's existing permissions. Read-only requests restrict native workers to file reads and searches and use Neon's CLI policy. These restrictions don't apply to the leader.
 
 ## Follow the work
 

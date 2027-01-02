@@ -28,6 +28,8 @@ def backend(xml):
         "test_incomplete_exit_is_not_success",
         "test_guardrail_halt_only_fails_its_worker",
         "test_multiple_one_goal_per_route",
+        "test_multiple_targeted_edits",
+        "test_multiple_directed_reviews",
         "test_multiple_refuses_before_any_worker",
         "test_multiple_preflight_respects_receipts_and_limits",
         "test_multiple_concurrent_retries_charge_once",
@@ -55,6 +57,7 @@ CHROMIUM_CONTRACTS = {
     ),
     "control.spec.cjs": (
         "Multiple keeps independent efforts, ordered providers and the last route when removing",
+        "Multiple follows the agent capability even when the chat revision stays the same",
         "Single closes its stale model picker when another client switches to Multiple",
         "Multiple does not predict a queue or offer a reset when limits are unavailable",
         "Off and Default are distinct; only leader effort switches the chat model",

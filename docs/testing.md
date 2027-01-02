@@ -49,7 +49,20 @@ Para reproduzir uma execução, use o commit informado no resumo do job `resolve
 2. Aguarde duas respostas `running` com o mesmo ID. Desconecte o cliente, libere as tarefas e confira três execuções, ordem de entrada e uma única resposta final na conversa correta. Não habilite injeção de mensagens. Repita cancelando antes de liberar a fila. Teste também a recusa de uma ferramenta de escrita em lote nativo.
 3. Em um projeto descartável, teste Neon em revisão e em edição. Confira os arquivos antes e depois e valide uma execução acima do prazo da ferramenta. Distinguir uma CLI de teste de uma tarefa com inferência real. Exercite também a falta de permissão, saída inválida e inatividade.
 4. Abra preferências de 0.1.4 com a nova versão, confirme visibilidade e limite herdado, depois reverta e retorne. Uma rota sem representação antiga não pode ativar outro provedor. Um recibo incerto não deve relançar o trabalho.
-5. Em `Multiple`, envie um único objetivo. `ci/gateway.py` configura sete modelos locais de teste, seis vagas, uma leitura nativa e uma reconexão. Verifique que cada modelo recebe o mesmo objetivo, sem as respostas dos vizinhos, e que os resultados voltam na ordem das rotas. A inferência é simulada. Em `tests/test_dispatch.py`, confira também a recusa antes do envio, uma falha parcial do Neon e uma nova execução em outro turno.
+5. **Multiple reviews:** `ci/gateway.py` uses seven local model fixtures, six slots, native reads and a reconnect. Check that each worker receives the shared goal without the other answers and that results follow team order. Inference is simulated.
+6. **Multiple edits:** In the `targeted` scenario, send two distinct tasks to a subset in reverse order. Check the files written by Hermes, send feedback to just one executor, and verify the other file's contents and timestamp. `tests/test_dispatch.py` also checks retries, limits, route changes and mixed native/Neon calls.
+
+### Multiple tool calls
+
+Use the exact `executor` keys from `orch_status.executors`. The following examples assume the chat has `opus` and `neon` selected. Only the leader calls `orch_execute`; users can describe the work in chat.
+
+| Input | Expected behavior |
+| --- | --- |
+| `{"goal":"Review the importer"}` | All selected executors review without editing. |
+| `{"targets":["opus","neon"],"tasks":["Write tests in tests/import.py","Implement src/import.py"],"read_only":false}` | Pair each task with its target before dispatch. Only group independent work. |
+| `{"targets":["neon"],"goal":"Fix the empty input case in src/import.py. Return an empty list.","read_only":false}` | A new assignment for Neon alone. Even one target returns a `results` array with route identity. |
+
+For a running job, use only `job_id` to wait. A follow-up is a new goal with the relevant context, not a continuation of a child's private transcript. For a Neon review, supply one `required_files` group for Neon alone. A write without explicit targets, an unknown or repeated target, or mismatched task and target counts must fail before starting any worker.
 
 ## Regressões da 0.4.2
 

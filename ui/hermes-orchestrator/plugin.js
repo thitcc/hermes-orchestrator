@@ -1232,6 +1232,12 @@ function Control({ id, bird, taskbar, savePreference }) {
   const limit = state.hermes_children,
     limitsAvailable = limit > 0,
     count = Math.min(state.children ?? limit, limit);
+  const teamRouting = state.multiple_version === 2;
+  const usage = "Each run counts toward usage.";
+  const teamHint = teamRouting
+    ? "The leader can assign the same or different tasks to one, some or all executors. They can edit files."
+    : "Each executor gets the same read-only task.";
+  const usageByLimit = teamRouting && state.enabled && limitsAvailable;
   const step = (label, delta, icon) =>
     h(
       "button",
@@ -1290,9 +1296,9 @@ function Control({ id, bird, taskbar, savePreference }) {
         { className: "ho-note" },
         !limitsAvailable
           ? "No new tasks can start."
-          : count < routes.length
-            ? `Up to ${count} at a time · ${routes.length - count} queued at start`
-            : `${routes.length} executors can run together`,
+          : teamRouting
+            ? `Up to ${count} at a time. ${usage}`
+            : `Up to ${count} at a time.`,
       ),
   );
   return h(
@@ -1466,7 +1472,7 @@ function Control({ id, bird, taskbar, savePreference }) {
                   h(
                     "div",
                     { className: "ho-note" },
-                    "Each executor gets the same read-only task. Each run counts toward usage.",
+                    usageByLimit ? teamHint : `${teamHint} ${usage}`,
                   ),
               ),
               state.enabled && limitField,

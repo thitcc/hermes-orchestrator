@@ -7,9 +7,10 @@ from contextvars import ContextVar
 from dataclasses import replace
 from threading import Event, Lock, Thread
 
-from .routes import NATIVE_EFFORTS, ceiling, key, resolve
+from .routes import NATIVE_EFFORTS, ceiling, key, native_model, native_provider, resolve
 
 _BUILD = Lock()  # Core child construction is not thread safe.
+_UNSET = object()
 
 
 _READERS = {"read_file", "search_files"}
@@ -145,7 +146,9 @@ def _has_reader(parent, cap):
 
 
 def _checked_route(parent, tasks, choice, effort, selection, *, readers):
-    if not selection:
+    if type(readers) is not bool:
+        return None, "Cannot verify worker permissions."
+    if not isinstance(selection, tuple) or len(selection) != 2:
         return None, "Executor not available. Check /orch models."
     try:
         from agent.subagents.auto_resume import refuse_waiting_duplicates
@@ -153,18 +156,16 @@ def _checked_route(parent, tasks, choice, effort, selection, *, readers):
 
         provider, model = selection
         cfg = {"model": model, "provider": provider, "fallback_providers": []}
-        if readers:
-            # The caller already checked this entry in the full catalog. Bind
-            # aliases to that same pin without rebuilding the picker per worker.
-            pin = provider + "/" + model
-            if (
-                not provider
-                or not model
-                or provider == "antigravity"
-                or effort not in ("default", *NATIVE_EFFORTS)
-                or key(choice, {pin: cfg}) != pin
-            ):
-                return None, "Refused an unexpected route."
+        # The caller checked the full catalog. Bind aliases to that exact pin
+        # independently of tool permissions, without rebuilding the picker.
+        pin = f"{provider}/{model}"
+        if (
+            not native_provider(provider)
+            or not native_model(model)
+            or effort not in ("default", *NATIVE_EFFORTS)
+            or key(choice, {pin: cfg}) != pin
+        ):
+            return None, "Refused an unexpected route."
         route = replace(
             route_for_config(cfg, parent),
             reasoning_effort=None if effort == "default" else effort,
@@ -191,10 +192,10 @@ def _checked_route(parent, tasks, choice, effort, selection, *, readers):
         return None, "Cannot verify the native executor. Check /orch models."
 
 
-def preflight(parent, goal, choice, effort, selection) -> str | None:
+def preflight(parent, goal, choice, effort, selection, readers=True) -> str | None:
     """Use the caller's catalog selection; never retain credentials for dispatch."""
     _, error = _checked_route(
-        parent, [{"goal": goal}], choice, effort, selection, readers=True
+        parent, [{"goal": goal}], choice, effort, selection, readers=readers
     )
     return error
 
@@ -205,14 +206,16 @@ def execute(
     choice,
     effort,
     *,
-    selection=None,
+    selection=_UNSET,
     cancel=None,
     readers=False,
     progress=None,
 ):
     from agent.subagents import spawn as api
 
-    selection = selection or resolve(choice)
+    # Legacy direct calls can omit the pin. Never replace an invalid supplied one.
+    if selection is _UNSET:
+        selection = resolve(choice, effort)
     tasks = [{"goal": goal}]
     routes, error = _checked_route(
         parent, tasks, choice, effort, selection, readers=readers
